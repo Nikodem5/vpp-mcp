@@ -1,45 +1,18 @@
-"""New diagrams inside Model folders (Model Explorer): PARENT_MODEL_ID, parentModel, _subDiagrams.
-
-The first group needs no sample; the second uses VPP_SAMPLE (any VP project with a class diagram) and is skipped without it.
-"""
-import os
+"""New diagrams inside Model folders (Model Explorer): PARENT_MODEL_ID, parentModel, _subDiagrams."""
 import shutil
 import sqlite3
-import sys
 
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-
-from vpp_mcp import server as S  # noqa: E402
-from vpp_mcp.edit import Editor  # noqa: E402
-from vpp_mcp.notation import Lst, Raw  # noqa: E402
-from vpp_mcp.project import Project, Row, VppError  # noqa: E402
-from vpp_mcp.notation import parse  # noqa: E402
-from vpp_mcp.verify import verify  # noqa: E402
-
-ROOT = 'rootModelElements:"rootModelElements":rootModelElements {\n\tChild=(\n\t\t<r1>\n\t);\n}'
-DIAGS = 'rootDiagrams:"rootDiagrams":rootDiagrams {\n\tChild=(\n\t\t<d1>\n\t);\n}'
-DG = ('d1:"CD":ClassDiagram {\n\tpmCreateDateTime="1";\n\tdiagramPreviewData_id="p1";\n\tChild=NULL;\n}')
+from vpp_mcp import server as S
+from vpp_mcp.edit import Editor
+from vpp_mcp.project import Project, VppError
+from vpp_mcp.verify import verify
 
 
 @pytest.fixture
-def ed(tmp_path):
-    f = str(tmp_path / "mini.vpp")
-    c = sqlite3.connect(f)
-    c.executescript("""
-create table MODEL_ELEMENT (ID, USER_ID, USER_ID_PARENT, MODEL_TYPE, PARENT_ID, NAME, DEFINITION, MIRROR_SOURCE, AUTHOR, CREATE_AT, LAST_MOD_AT);
-create table DIAGRAM (ID, DIAGRAM_TYPE, PARENT_MODEL_ID, NAME, DEFINITION);
-create table DIAGRAM_ELEMENT (ID, SHAPE_TYPE, DIAGRAM_ID, MODEL_ELEMENT_ID, COMPOSITE_MODEL_ELEMENT_ADDRESS, REF_MODEL_ELEMENT_ADDRESS, PARENT_ID, DEFINITION);
-create table PROJECT_INFO (ID, NAME, DB_VERSION, PROJECT_VERSION, PROJECT_PATCH_NO, PROJECT_BUILD, TEAMWORK, DEFINITION, ROOT_MODEL_ELEMENTS_DEFINITION, DIAGRAMS_DEFINITION);""")
-    c.execute("insert into MODEL_ELEMENT (ID, MODEL_TYPE, NAME, DEFINITION) values ('r1','Class','K',?)",
-              ('r1:"K":Class {\n\tpmAuthor="me";\n}',))
-    c.execute("insert into DIAGRAM values ('d1','ClassDiagram',NULL,'CD',?)", (DG,))
-    c.execute("insert into PROJECT_INFO (DB_VERSION, PROJECT_BUILD, ROOT_MODEL_ELEMENTS_DEFINITION, DIAGRAMS_DEFINITION) values ('1','b',?,?)",
-              (ROOT, DIAGS))
-    c.commit()
-    c.close()
-    e = Editor(f, author="me", seed=1)
+def ed(fixture_vpp):
+    e = Editor(fixture_vpp, author="me", seed=1)
     yield e
     e.close()
 
@@ -95,50 +68,65 @@ def test_class_diagram_copy_does_not_inherit_folder(ed):
     assert b.parent is None and not b.obj.has("parentModel")
 
 
-# ---------------------------------------------------------------- real project
-SAMPLE = os.environ.get("VPP_SAMPLE")
-real = pytest.mark.skipif(not SAMPLE or not os.path.exists(SAMPLE or ""), reason="VPP_SAMPLE not set")
-
-SD = {"name": "SD folder test", "folder": "Folder testowy",
-      "participants": [{"actor": "TesterFolderow"}, {"name": "a", "class": "FolderA"}],
-      "items": [{"type": "call", "from": "TesterFolderow", "to": "a", "operation": "go()"},
-                {"type": "return", "from": "a", "to": "TesterFolderow", "label": "ok"}]}
-
-
-@real
-def test_diagrams_in_folder_on_real_project(tmp_path):
-    src, o1, o2, o3, o4 = (str(tmp_path / n) for n in ("src.vpp", "1.vpp", "2.vpp", "3.vpp", "4.vpp"))
-    shutil.copyfile(SAMPLE, src)
-    for r in (S.vpp_edit_class_model(src, o1, [
-            {"op": "add_class", "name": "FolderA", "operations": ["+go() : void"]},
-            {"op": "add_class", "name": "FolderS"},
-            {"op": "add_class_diagram", "name": "CD folder test", "folder": "Folder testowy"},
-            {"op": "add_to_diagram", "diagram": "CD folder test", "classes": ["FolderA"]}]),
-              S.vpp_add_sequence_diagrams(o1, o2, [SD]),
-              S.vpp_apply_pattern(o2, o3, "singleton", {"class": "FolderS", "fragment_diagram": "Singleton folder test",
-                                                         "fragment_folder": "Folder testowy"})):
+def _run_folder_workflow(src, tmp_path):
+    src_path = tmp_path / "src.vpp"
+    shutil.copyfile(src, src_path)
+    p = Project(str(src_path))
+    try:
+        existing = {r.name for r in p.me.values()} | {d.name for d in p.dg.values()}
+    finally:
+        p.close()
+    suffix = ""
+    while (f"FolderA{suffix}" in existing or f"FolderS{suffix}" in existing
+           or f"Folder test{suffix}" in existing or f"CD folder test{suffix}" in existing):
+        suffix += "X"
+    cls_a, cls_s = f"FolderA{suffix}", f"FolderS{suffix}"
+    folder, cd_name = f"Folder test{suffix}", f"CD folder test{suffix}"
+    sd_name, frag_name = f"SD folder test{suffix}", f"Singleton folder test{suffix}"
+    o1, o2, o3, o4 = (str(tmp_path / n) for n in ("1.vpp", "2.vpp", "3.vpp", "4.vpp"))
+    sd = {"name": sd_name, "folder": folder,
+          "participants": [{"actor": f"TesterFolderow{suffix}"}, {"name": "a", "class": cls_a}],
+          "items": [{"type": "call", "from": f"TesterFolderow{suffix}", "to": "a", "operation": "go()"},
+                    {"type": "return", "from": "a", "to": f"TesterFolderow{suffix}", "label": "ok"}]}
+    for r in (S.vpp_edit_class_model(str(src_path), o1, [
+            {"op": "add_class", "name": cls_a, "operations": ["+go() : void"]},
+            {"op": "add_class", "name": cls_s},
+            {"op": "add_class_diagram", "name": cd_name, "folder": folder},
+            {"op": "add_to_diagram", "diagram": cd_name, "classes": [cls_a]}]),
+              S.vpp_add_sequence_diagrams(o1, o2, [sd]),
+              S.vpp_apply_pattern(o2, o3, "singleton", {"class": cls_s, "fragment_diagram": frag_name,
+                                                         "fragment_folder": folder})):
         assert not r.startswith("BŁĄD"), r
-    assert verify(o3) == [] or verify(o3) == verify(src)
+    assert verify(o3) == [] or verify(o3) == verify(str(src_path))
     p = Project(o3)
     try:
-        folders = [m for m in p.by_type("Model") if m.name == "Folder testowy"]
+        folders = [m for m in p.by_type("Model") if m.name == folder]
         assert len(folders) == 1
         fo = folders[0]
         names = {p.dg[x.text.strip('"')].name for x in fo.obj.get("_subDiagrams").items}
-        assert names == {"CD folder test", "SD folder test", "Singleton folder test"}
+        assert names == {cd_name, sd_name, frag_name}
         assert all(p.dg[i].parent == fo.id for i in (x.text.strip('"') for x in fo.obj.get("_subDiagrams").items))
-        sd = p.find_diagram("SD folder test")
-        frame = p.me[sd.obj.get("_rootFrame").text.strip("<>").split(":")[-1]]
+        sd_diag = p.find_diagram(sd_name)
+        frame = p.me[sd_diag.obj.get("_rootFrame").text.strip("<>").split(":")[-1]]
         assert frame.parent == fo.id
     finally:
         p.close()
-    assert not S.vpp_get_sequence_diagram(o3, "SD folder test").startswith("BŁĄD")
-    r = S.vpp_delete_sequence_diagram(o3, o4, "SD folder test")
+    assert not S.vpp_get_sequence_diagram(o3, sd_name).startswith("BŁĄD")
+    r = S.vpp_delete_sequence_diagram(o3, o4, sd_name)
     assert not r.startswith("BŁĄD"), r
     p = Project(o4)
     try:
-        fo = [m for m in p.by_type("Model") if m.name == "Folder testowy"][0]
+        fo = [m for m in p.by_type("Model") if m.name == folder][0]
         assert len(fo.obj.get("_subDiagrams").items) == 2
-        assert not any("SD folder test" in (d.name or "") for d in p.dg.values())
+        assert not any(sd_name in (d.name or "") for d in p.dg.values())
     finally:
         p.close()
+
+
+def test_diagrams_in_folder(fixture_vpp, tmp_path):
+    _run_folder_workflow(fixture_vpp, tmp_path)
+
+
+@pytest.mark.sample
+def test_diagrams_in_folder_on_real_project(sample_vpp, tmp_path):
+    _run_folder_workflow(sample_vpp, tmp_path)

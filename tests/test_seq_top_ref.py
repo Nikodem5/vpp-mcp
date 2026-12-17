@@ -1,15 +1,8 @@
-"""A ref (Interaction Use) directly in the frame, outside any fragment. The first test needs no VPP_SAMPLE; the second
-runs end to end on a scratch copy of a project that has the diagrams 'SD03 Złóż zamówienie' and 'SD04 Opłać zamówienie'
-(VPP_SAMPLE=path/to/project.vpp)."""
-import os
-import sys
-
+"""A ref (Interaction Use) directly in the frame, outside any fragment."""
 import pytest
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
-
-import vpp_mcp.sequence as seq  # noqa: E402
-from vpp_mcp.sequence import SD, convert_spec  # noqa: E402
+import vpp_mcp.sequence as seq
+from vpp_mcp.sequence import SD, convert_spec
 
 
 class StubModel:
@@ -21,27 +14,28 @@ class StubModel:
 
 
 class StubEd:
-    n = 0
+    def __init__(self):
+        self.n = 0
 
     def new_id(self):
-        StubEd.n += 1
-        return 'id%d' % StubEd.n
+        self.n += 1
+        return 'id%d' % self.n
 
     def ts(self):
         return 0
 
 
 def _spec(items):
-    return {"name": "T7", "participants": [{"actor": "Klient"}, {"name": "zamowienie", "class": "Zamowienie"}], "items": items}
+    return {"name": "T7", "participants": [{"actor": "Customer"}, {"name": "order", "class": "Order"}], "items": items}
 
 
-REF = {"type": "ref", "diagram": "Inny", "covers": ["Klient", "zamowienie"]}
+REF = {"type": "ref", "diagram": "Other", "covers": ["Customer", "order"]}
 
 
 def test_top_level_ref_model_and_shape(monkeypatch):
     monkeypatch.setattr(seq, '_ED', StubEd())
-    items = [REF, {"type": "opt", "guard": "g", "items": [REF]}, {"type": "call", "from": "Klient", "to": "zamowienie", "operation": "f()"}]
-    sd = SD(StubModel(), convert_spec(_spec(items)), {"T7": "frame", "Inny": "frame2"}, "mc")
+    items = [REF, {"type": "opt", "guard": "g", "items": [REF]}, {"type": "call", "from": "Customer", "to": "order", "operation": "f()"}]
+    sd = SD(StubModel(), convert_spec(_spec(items)), {"T7": "frame", "Other": "frame2"}, "mc")
     sd.run()
     sd.layout()
     me_rows, de_rows, _, _ = sd.build(None)
@@ -57,24 +51,61 @@ def test_top_level_ref_model_and_shape(monkeypatch):
     assert 'metaModelElement=<%s:%s>;' % (sd.frame, top['id']) in shape and '_parent' not in shape
 
 
-SAMPLE = os.environ.get("VPP_SAMPLE")
-
-
-@pytest.mark.skipif(not SAMPLE or not os.path.exists(SAMPLE or ""), reason="VPP_SAMPLE not set")
-def test_top_level_ref_end_to_end(tmp_path):
+def test_top_level_ref_end_to_end(fixture_vpp, tmp_path):
     from vpp_mcp import server
     from vpp_mcp.project import Project
     from vpp_mcp.sequence import describe_sequence_diagram
     from vpp_mcp.verify import verify
-    spec = {"name": "T7 ref na starcie", "participants": [{"actor": "Klient"}, {"name": "zamowienie", "class": "Zamowienie"}],
-            "items": [{"type": "ref", "diagram": "SD04 Opłać zamówienie", "covers": ["Klient", "zamowienie"]},
-                      {"type": "opt", "guard": "g", "items": [{"type": "ref", "diagram": "SD03 Złóż zamówienie",
-                                                              "covers": ["Klient", "zamowienie"]}]}]}
+    spec = {"name": "T7 ref at start", "participants": [{"actor": "Customer"}, {"name": "order", "class": "Order"}],
+            "items": [{"type": "ref", "diagram": "SD02 Pay order", "covers": ["Customer", "order"]},
+                      {"type": "opt", "guard": "g", "items": [{"type": "ref", "diagram": "SD01 Place order",
+                                                              "covers": ["Customer", "order"]}]}]}
     out, out2 = str(tmp_path / "o.vpp"), str(tmp_path / "o2.vpp")
-    res = server.vpp_add_sequence_diagrams(SAMPLE, out, [spec])
-    assert "2 ref" in res and not res.startswith("BŁĄD")
+    res = server.vpp_add_sequence_diagrams(fixture_vpp, out, [spec])
+    assert "2 ref" in res and not res.startswith("BŁĄD"), res
     assert verify(out) == []
-    d = describe_sequence_diagram(Project(out), spec["name"])
-    assert d["refs"] == ["SD03 Złóż zamówienie (operand)", "SD04 Opłać zamówienie (frame)"]
+    p = Project(out)
+    try:
+        d = describe_sequence_diagram(p, spec["name"])
+    finally:
+        p.close()
+    assert d["refs"] == ["SD01 Place order (operand)", "SD02 Pay order (frame)"]
     server.vpp_delete_sequence_diagram(out, out2, spec["name"])
     assert verify(out2) == []
+
+
+@pytest.mark.sample
+def test_sample_top_level_ref(sample_vpp, tmp_path):
+    from vpp_mcp import server
+    from vpp_mcp.project import Project
+    from vpp_mcp.sequence import describe_sequence_diagram
+    from vpp_mcp.verify import verify
+    p = Project(sample_vpp)
+    try:
+        classes = p.classifiers()
+        sds = [d for d in p.dg.values() if d.model_type == "InteractionDiagram"]
+        existing = {d.name for d in p.dg.values()}
+    finally:
+        p.close()
+    if not classes or not sds:
+        pytest.skip("sample needs a class and a sequence diagram")
+    target = sds[0].name
+    name = "Track D top ref"
+    while name in existing:
+        name += "X"
+    spec = {"name": name, "participants": [{"actor": "TrackDActor"}, {"name": "obj", "class": classes[0].name}],
+            "items": [{"type": "ref", "diagram": target, "covers": ["TrackDActor", "obj"]},
+                      {"type": "opt", "guard": "g", "items": [{"type": "ref", "diagram": target,
+                                                              "covers": ["TrackDActor", "obj"]}]}]}
+    out, out2 = str(tmp_path / "o.vpp"), str(tmp_path / "o2.vpp")
+    res = server.vpp_add_sequence_diagrams(sample_vpp, out, [spec])
+    assert "2 ref" in res and not res.startswith("BŁĄD"), res
+    assert verify(out) == [] or verify(out) == verify(sample_vpp)
+    p = Project(out)
+    try:
+        d = describe_sequence_diagram(p, name)
+    finally:
+        p.close()
+    assert set(d["refs"]) == {f"{target} (frame)", f"{target} (operand)"}
+    server.vpp_delete_sequence_diagram(out, out2, name)
+    assert verify(out2) == [] or verify(out2) == verify(sample_vpp)

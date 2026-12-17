@@ -25,7 +25,7 @@ def test_ref_in_frame():
 
 
 def test_subdiagrams_roundtrip_quoted_and_empty():
-    from vpp_mcp.notation import parse, dump, Lst, Raw
+    from vpp_mcp.notation import parse, dump
     from vpp_mcp.project import ref_id
     s = 'M1:"X":Model {\n\t_subDiagrams=(\n\t\t"D1", \n\t\t"D2"\n\t);\n}'
     o = parse(s)

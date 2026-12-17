@@ -14,15 +14,31 @@ dependencies = ["mcp>=1.9,<2", "pillow>=9"]
 keywords = ["mcp", "visual-paradigm", "uml", "claude"]
 classifiers = [
   "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
   "License :: OSI Approved :: MIT License",
   "Operating System :: OS Independent",
 ]
 
+[project.optional-dependencies]
+dev = ["pytest", "flake8"]
+
 [project.urls]
 Repository = "https://github.com/Nikodem5/vpp-mcp"
+Issues = "https://github.com/Nikodem5/vpp-mcp/issues"
+Documentation = "https://github.com/Nikodem5/vpp-mcp#readme"
 
 [project.scripts]
 vpp-mcp = "vpp_mcp.server:main"
 
 [tool.setuptools]
 packages = ["vpp_mcp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+markers = [
+  "sample: tests requiring an external project via VPP_SAMPLE",
+]

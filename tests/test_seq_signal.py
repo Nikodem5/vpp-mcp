@@ -76,7 +76,7 @@ def test_message_kind_and_render_message_info(extra, expected):
     assert label.startswith("1:")
 
 
-def test_signal_message_written_as_send_action_type(monkeypatch):
+def test_signal_message_written_without_action_type(monkeypatch):
     monkeypatch.setattr(seq, '_ED', StubEd())
     spec = {"name": "S", "participants": [{"actor": "A"}, {"name": "b", "class": "B"}],
             "items": [{"type": "call", "from": "A", "to": "b", "operation": "go()"},
@@ -85,8 +85,8 @@ def test_signal_message_written_as_send_action_type(monkeypatch):
     sd.run()
     sd.layout()
     me_rows, _, _, _ = sd.build(None)
-    sig = next(r for r in me_rows if r[1] == 'Message' and '"Send":ActionTypeSend' in r[4])
-    assert 'ping' in sig[4]
+    sig = next(r for r in me_rows if r[1] == 'Message' and '"ping"' in r[4])
+    assert 'actionType=' not in sig[4]
 
 
 def _fake_project(message_extra=""):

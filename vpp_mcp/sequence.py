@@ -551,8 +551,6 @@ class SD:
                 s += '\t\tpmAuthor="%s";\n\t\tpmCreateDateTime="%d";\n\t\t_modelViews=NULL;\n\t\tlastModifiedTime=%d;\n\t\t_modelEditable=T;\n\t}};\n' % (AUTHOR, t, t)
             elif d['kind'] == 'ret':
                 s += '\tactionType={%s:"Return":ActionTypeReturn {\n\t\tpmAuthor="%s";\n\t\tpmCreateDateTime="%d";\n\t\t_modelViews=NULL;\n\t\t_modelEditable=T;\n\t}};\n' % (new_id(), AUTHOR, t)
-            elif d['kind'] == 'sig':
-                s += '\tactionType={%s:"Send":ActionTypeSend {\n\t\tpmAuthor="%s";\n\t\tpmCreateDateTime="%d";\n\t\t_modelViews=NULL;\n\t\tlastModifiedTime=%d;\n\t\t_modelEditable=T;\n\t}};\n' % (new_id(), AUTHOR, t, t)
             if d['fa'] is not None:
                 s += '\tfromActivation=<%s>;\n' % d['fa'].path(F)
             s += '\t_masterViewId="%s";\n\tpmAuthor="%s";\n\tlastModifiedTime=%d;\n\tpmCreateDateTime="%d";\n' % (d['de'], AUTHOR, t, t)

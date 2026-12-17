@@ -309,7 +309,7 @@ def test_reroute_recomputes_labels_for_straight_line(ed):
             assert abs(cx - ex) <= 80 and abs(cy - ey) <= 80, (tag, kind, rect, ends[tag])
 
 
-def test_cloned_class_shape_gets_fresh_nested_ids_and_drops_interface_ball(ed):
+def test_cloned_class_shape_gets_fresh_nested_ids_and_keeps_key_order(ed):
     ed.add_class("A", x=40, y=40)
     d = ed.p.find_diagram("CD")
     src = ed.p.shape_of(ed.p.find_class("A").id, d.id)
@@ -321,8 +321,9 @@ def test_cloned_class_shape_gets_fresh_nested_ids_and_drops_interface_ball(ed):
     ed.add_class("B", x=300, y=40)
     ed.commit()
     bsh = ed.p.shape_of(ed.p.find_class("B").id, d.id)
-    assert bsh.obj.get("interfaceBall") is None
+    assert bsh.obj.text("interfaceBall") == "F"
     assert bsh.obj.text("visibilityStyle") == "2"
+    assert [k for k, _ in bsh.obj.entries] == [k for k, _ in src.obj.entries]
     nested = bsh.obj.get("NestedThing")
     assert isinstance(nested, Obj) and nested.id != nid
     assert src.obj.get("NestedThing").id == nid

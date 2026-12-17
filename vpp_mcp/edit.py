@@ -727,11 +727,11 @@ class Editor:
 
     def _sanitize_shape_copy(self, o: Obj):
         """Make a copied Class shape safe to reuse for another class: fresh nested IDs, no source links or
-        per-instance display flags. Geometry and caption sizes are overwritten by ``_add_class_shape``."""
-        for k in ("interfaceBall", "metaModelElement", "_parent", "x", "y", "width", "height",
-                  "captionWidth", "captionHeight"):
-            if o.has(k):
-                o.remove(k)
+        per-instance display flags. Geometry and the meta-model link are overwritten in place by
+        ``_add_class_shape`` so the definition keeps VP's key order; only the parent link is removed."""
+        o.set("interfaceBall", Raw("F"))
+        if o.has("_parent"):
+            o.remove("_parent")
         cap = o.get("_captionUIModel")
         if isinstance(cap, Lst):
             for it in cap.items:

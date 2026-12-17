@@ -7,7 +7,7 @@ in VP 2026 (see vpp-zasady/02_diagramy_sekwencji.md).
 from __future__ import annotations
 
 import re
-from typing import Dict, List, Optional
+from typing import Dict, List
 
 from .notation import Obj, Lst, Raw, parse, dump, ref
 from .project import Project, VppError, _fold, ref_id, ref_in_frame
@@ -28,7 +28,26 @@ REL_ROOT = ''
 NESTED_SHAPES = False
 
 
+def message_kind(o: Obj) -> str:
+    """Classification shared by describe_sequence_diagram and render_seq."""
+    at = o.get('actionType')
+    typ = o.text('type') or ''
+    if typ == '2':
+        return 'create'
+    if typ == '3':
+        return 'self'
+    if isinstance(at, Obj):
+        if at.type == 'ActionTypeReturn':
+            return 'return'
+        if at.type == 'ActionTypeCall':
+            return 'call'
+    # ActionTypeSend and legacy plain named messages (our 'sig') have no Call/Return action type.
+    return 'signal'
+
+
 def new_id():
+    if _ED is None:
+        raise VppError('Brak aktywnego edytora dla budowy diagramu sekwencji.')
     return _ED.new_id()
 
 
@@ -102,9 +121,12 @@ class Model:
     def __init__(self, p: Project):
         self.p = p
         self.names = {i: r.name for i, r in p.me.items()}
-        self.cls = {r.name: r.id for r in p.classifiers()}
+        classifiers = list(p.classifiers())
+        self._classifier_names = {r.name or '' for r in classifiers}
+        self._classifier_folded = {_fold(n) for n in self._classifier_names}
+        self.cls = {r.name: r.id for r in classifiers}
         self.ops = {}
-        for r in p.classifiers():
+        for r in classifiers:
             lst = []
             for m in r.obj.children():
                 if m.type != 'Operation':
@@ -122,20 +144,48 @@ class Model:
                     continue  # e.g. actor/use case generalization: carries no operations
                 sub = p.find_class(sub_n).id
                 sup = p.find_class(sup_n).id
-                self.supers.setdefault(sub, []).append(sup)
+                lst = self.supers.setdefault(sub, [])
+                if sup not in lst:
+                    lst.append(sup)
 
     def _is_classifier(self, name):
-        names = [r.name or '' for r in self.p.classifiers()]
-        return name in names or _fold(name or '') in [_fold(n) for n in names]
+        n = name or ''
+        return n in self._classifier_names or _fold(n) in self._classifier_folded
 
     def class_id(self, name):
         return self.p.find_class(name).id
 
+    @staticmethod
+    def _count_args(inner):
+        if not inner.strip():
+            return 0
+        count = 1
+        angle = paren = 0
+        for ch in inner:
+            if ch == '<':
+                angle += 1
+            elif ch == '>' and angle:
+                angle -= 1
+            elif ch == '(':
+                paren += 1
+            elif ch == ')' and paren:
+                paren -= 1
+            elif ch == ',' and not angle and not paren:
+                count += 1
+        return count
+
     def resolve(self, cls_id, text):
         """'zmienStatus(OPLACONE)' -> (owner class id, op id, signature label). Matches by name and argument count."""
+        if cls_id is None or cls_id not in self.ops:
+            raise VppError('Nie można wywołać operacji %s: uczestnik nie jest klasą/interfejsem (aktor nie ma operacji).' % text)
         name = text.split('(')[0].strip()
-        inner = text[text.index('(') + 1:text.rindex(')')].strip() if '(' in text else ''
-        nargs = len([a for a in inner.split(',') if a.strip()]) if inner else 0
+        if '(' in text:
+            if ')' not in text:
+                raise VppError('Niepoprawny zapis operacji %r: brak nawiasu zamykającego.' % text)
+            inner = text[text.index('(') + 1:text.rindex(')')].strip()
+        else:
+            inner = ''
+        nargs = self._count_args(inner) if inner else 0
         seen, frontier = set(), [cls_id]
         while frontier:
             hits = []
@@ -150,10 +200,15 @@ class Model:
             if len(hits) > 1:
                 raise VppError('Operacja %s na %s jest niejednoznaczna (przeciążenie).' % (text, self.names[cls_id]))
             seen.update(frontier)
-            frontier = [s for cid in frontier for s in self.supers.get(cid, []) if s not in seen]
+            nxt = []
+            for cid in frontier:
+                for s in self.supers.get(cid, []):
+                    if s not in seen and s not in nxt:
+                        nxt.append(s)
+            frontier = nxt
         have = ', '.join('%s(%d arg.)' % (o[1], len(o[2])) for o in self.ops.get(cls_id, []))
         raise VppError('Klasa %s (ani jej nadklasy/interfejsy) nie ma operacji %s z %d argumentami. Dodaj ją najpierw '
-                       '(vpp_edit_class_model, add_operation). Ma: %s' % (self.names[cls_id], name, nargs, have or 'brak'))
+                       '(vpp_edit_class_model, add_operation). Ma: %s' % (self.names.get(cls_id), name, nargs, have or 'brak'))
 
 
 # ------------------------------------------------------------------ diagram builder
@@ -171,6 +226,8 @@ class Act:
 class SD:
     def __init__(self, model, spec, frame_ids, msg_container):
         self.m, self.spec = model, spec
+        if not spec.get('parts'):
+            raise VppError('%s: diagram potrzebuje co najmniej jednego uczestnika.' % spec.get('name', '?'))
         self.did = new_id()
         self.frame = frame_ids[spec['name']]
         self.frame_ids = frame_ids
@@ -239,6 +296,13 @@ class SD:
         self.items(self.spec['items'], None, 0)
         self.bottom = self.cursor + 10
 
+    def _target_class(self, key, item_kind):
+        tp = self.pk[key]
+        if tp['kind'] == 'actor' or tp['cls'] is None:
+            raise VppError('%s: %s nie może być odbiorcą %s (aktor nie ma operacji).'
+                           % (self.spec['name'], key, item_kind))
+        return tp
+
     def items(self, items, operand, depth):
         for it in items:
             k = it[0]
@@ -246,7 +310,7 @@ class SD:
                 _, f, t, text = it
                 fa = self.sender(f)
                 seq = self.number(fa)
-                tp = self.pk[t]
+                tp = self._target_class(t, 'call')
                 if self.find(t) >= 0:
                     raise VppError('re-entrant call to %s' % t)
                 ta = Act(tp, seq)
@@ -260,7 +324,8 @@ class SD:
                 _, a, text = it
                 fa = self.sender(a)
                 seq = self.number(fa)
-                owner, oid, sig = self.m.resolve(self.pk[a]['cls'], text)
+                tp = self._target_class(a, 'self')
+                owner, oid, sig = self.m.resolve(tp['cls'], text)
                 d = self.msg('self', a, a, self.cursor, seq, fa=fa, ta=fa, op='%s$%s' % (owner, oid), sig=sig, text=text)
                 fa.ys.append(self.cursor + 20)
                 self.cursor += 55
@@ -269,6 +334,9 @@ class SD:
                 fa = self.sender(f)
                 seq = self.number(fa)
                 tp = self.pk[t]
+                if tp['kind'] == 'actor' or tp['cls'] is None:
+                    raise VppError('%s: %s nie może być odbiorcą create (aktor nie może być tworzony).'
+                                   % (self.spec['name'], t))
                 y = self.cursor + 5
                 tp['create_seq'] = seq
                 tp['create_y'] = y
@@ -310,7 +378,7 @@ class SD:
                 _, t, text = it
                 del self.stack[:]
                 seq = self.number(None)
-                tp = self.pk[t]
+                tp = self._target_class(t, 'found')
                 ta = Act(tp, seq)
                 self.stack.append(ta)
                 owner, oid, sig = self.m.resolve(tp['cls'], text)
@@ -321,6 +389,10 @@ class SD:
                 self.cursor += 40
             elif k in ('loop', 'opt', 'alt'):
                 ops = [(it[1], it[2])] if k != 'alt' else it[1]
+                if not ops or any(not sub for _, sub in ops):
+                    raise VppError('%s: fragment %s nie może być pusty.' % (self.spec['name'], k))
+                if k == 'alt' and len(ops) < 2:
+                    raise VppError('%s: alt potrzebuje co najmniej 2 operandów.' % self.spec['name'])
                 fr = dict(kind=k, id=new_id(), de=new_id(), operand=operand, depth=depth, top=self.cursor - 10, ops=[],
                           name='CombinedFragment' + ('' if not self.frags else str(len(self.frags) + 1)))
                 self.frags.append(fr)
@@ -328,22 +400,41 @@ class SD:
                     operand['children'].append(('cf', fr))
                 self.cursor += 55
                 snapshot = list(self.stack)
-                for n, (guard, sub) in enumerate(ops):
-                    top = fr['top'] + 18 if n == 0 else self.cursor - 15
-                    if n > 0:
-                        self.cursor += 45
-                    od = dict(id=new_id(), de=new_id(), gid=new_id(), guard=guard, msgs=[], children=[], frag=fr, top=top)
-                    fr['ops'].append(od)
+                create_keys = ('create_seq', 'create_y')
+                base_create = {p['key']: {ck: p[ck] for ck in create_keys if ck in p} for p in self.parts}
+
+                def restore_operand_state():
+                    for p in self.parts:
+                        saved = base_create[p['key']]
+                        for ck in create_keys:
+                            if ck in saved:
+                                p[ck] = saved[ck]
+                            else:
+                                p.pop(ck, None)
+
+                try:
+                    for n, (guard, sub) in enumerate(ops):
+                        top = fr['top'] + 18 if n == 0 else self.cursor - 15
+                        if n > 0:
+                            self.cursor += 45
+                        od = dict(id=new_id(), de=new_id(), gid=new_id(), guard=guard, msgs=[], children=[], frag=fr, top=top)
+                        fr['ops'].append(od)
+                        if k == 'alt':
+                            self.stack[:] = snapshot
+                            restore_operand_state()
+                        prev = self.cur_operand
+                        self.cur_operand = od
+                        self.items(sub, od, depth + 1)
+                        self.cur_operand = prev
+                finally:
                     if k == 'alt':
                         self.stack[:] = snapshot
-                    prev = self.cur_operand
-                    self.cur_operand = od
-                    self.items(sub, od, depth + 1)
-                    self.cur_operand = prev
                 fr['bottom'] = self.cursor - 20
                 self.cursor += 10
             elif k == 'ref':
                 _, target, covered = it
+                if not covered:
+                    raise VppError('%s: ref %r nie obejmuje żadnego uczestnika.' % (self.spec['name'], target))
                 oc = dict(id=new_id(), de=new_id(), target=target, covered=covered, top=self.cursor - 10, height=40, operand=operand)
                 if operand is not None:
                     operand['children'].append(('occ', oc))
@@ -387,7 +478,7 @@ class SD:
                     add = (L - have + (j - i) - 1) // (j - i)
                     for g in range(i, j):
                         gaps[g] += add
-        left = 60 + (40 if self.gates and self.pk[self.gates[0]['target']]['idx'] == 0 else 0)
+        left = 60 + (40 if any(self.pk[g['target']]['idx'] == 0 for g in self.gates) else 0)
         cx = left + P[0]['w'] // 2
         for i, p in enumerate(P):
             if i:
@@ -460,6 +551,8 @@ class SD:
                 s += '\t\tpmAuthor="%s";\n\t\tpmCreateDateTime="%d";\n\t\t_modelViews=NULL;\n\t\tlastModifiedTime=%d;\n\t\t_modelEditable=T;\n\t}};\n' % (AUTHOR, t, t)
             elif d['kind'] == 'ret':
                 s += '\tactionType={%s:"Return":ActionTypeReturn {\n\t\tpmAuthor="%s";\n\t\tpmCreateDateTime="%d";\n\t\t_modelViews=NULL;\n\t\t_modelEditable=T;\n\t}};\n' % (new_id(), AUTHOR, t)
+            elif d['kind'] == 'sig':
+                s += '\tactionType={%s:"Send":ActionTypeSend {\n\t\tpmAuthor="%s";\n\t\tpmCreateDateTime="%d";\n\t\t_modelViews=NULL;\n\t\tlastModifiedTime=%d;\n\t\t_modelEditable=T;\n\t}};\n' % (new_id(), AUTHOR, t, t)
             if d['fa'] is not None:
                 s += '\tfromActivation=<%s>;\n' % d['fa'].path(F)
             s += '\t_masterViewId="%s";\n\tpmAuthor="%s";\n\tlastModifiedTime=%d;\n\tpmCreateDateTime="%d";\n' % (d['de'], AUTHOR, t, t)
@@ -713,8 +806,10 @@ class SD:
 
 # ------------------------------------------------------------------ JSON spec -> internal tuples
 def _conv_items(items, path='items'):
+    if not isinstance(items, list):
+        raise VppError(f'{path}: lista elementów musi być listą.')
     out = []
-    for n, it in enumerate(items or []):
+    for n, it in enumerate(items):
         where = f'{path}[{n}]'
         if not isinstance(it, dict) or 'type' not in it:
             raise VppError(f'{where}: każdy element musi być obiektem z polem "type".')
@@ -733,14 +828,37 @@ def _conv_items(items, path='items'):
             elif t == 'signal':
                 out.append(('sig', it['from'], it['to'], it['label']))
             elif t in ('loop', 'opt'):
-                out.append((t, it['guard'], _conv_items(it['items'], where + '.items')))
+                guard = it['guard']
+                sub = it['items']
+                if not isinstance(guard, str):
+                    raise VppError(f'{where} ({t}): pole "guard" musi być napisem.')
+                if not isinstance(sub, list) or not sub:
+                    raise VppError(f'{where} ({t}): potrzebna jest niepusta lista "items".')
+                out.append((t, guard, _conv_items(sub, where + '.items')))
             elif t == 'alt':
-                ops = [(o['guard'], _conv_items(o['items'], f'{where}.operands[{k}].items')) for k, o in enumerate(it['operands'])]
-                if len(ops) < 2:
+                ops_raw = it['operands']
+                if not isinstance(ops_raw, list) or len(ops_raw) < 2:
                     raise VppError(f'{where}: alt potrzebuje co najmniej 2 operandów (np. drugi z guard "else").')
+                ops = []
+                for k, o in enumerate(ops_raw):
+                    if not isinstance(o, dict) or 'guard' not in o or 'items' not in o:
+                        raise VppError(f'{where}.operands[{k}]: operand alt potrzebuje pól "guard" i "items".')
+                    if not isinstance(o['guard'], str):
+                        raise VppError(f'{where}.operands[{k}]: pole "guard" musi być napisem.')
+                    if not isinstance(o['items'], list) or not o['items']:
+                        raise VppError(f'{where}.operands[{k}]: operand alt potrzebuje niepustej listy "items".')
+                    ops.append((o['guard'], _conv_items(o['items'], f'{where}.operands[{k}].items')))
                 out.append(('alt', ops))
             elif t == 'ref':
-                out.append(('ref', it['diagram'], it['covers']))
+                diagram = it['diagram']
+                covers = it['covers']
+                if not isinstance(diagram, str) or not diagram.strip():
+                    raise VppError(f'{where} (ref): pole "diagram" musi być niepustą nazwą diagramu.')
+                if not isinstance(covers, list) or not covers:
+                    raise VppError(f'{where} (ref): pole "covers" musi być niepustą listą uczestników.')
+                if any(not isinstance(x, str) for x in covers):
+                    raise VppError(f'{where} (ref): pole "covers" musi zawierać nazwy uczestników.')
+                out.append(('ref', diagram, covers))
             else:
                 raise VppError(f'{where}: nieznany typ {t!r}. Dozwolone: call, self, create, return, found, signal, loop, opt, alt, ref.')
         except KeyError as e:
@@ -749,10 +867,14 @@ def _conv_items(items, path='items'):
 
 
 def convert_spec(spec: dict) -> dict:
-    if 'name' not in spec or 'participants' not in spec or 'items' not in spec:
+    if not isinstance(spec, dict) or 'name' not in spec or 'participants' not in spec or 'items' not in spec:
         raise VppError('Diagram potrzebuje pól: name, participants, items.')
+    if not isinstance(spec['participants'], list) or not spec['participants']:
+        raise VppError('Diagram potrzebuje co najmniej jednego uczestnika (participants).')
     parts = []
     for n, p in enumerate(spec['participants']):
+        if not isinstance(p, dict):
+            raise VppError(f'participants[{n}]: uczestnik musi być obiektem.')
         if 'actor' in p:
             parts.append(('actor', p['actor']))
         elif 'class' in p:
@@ -762,6 +884,8 @@ def convert_spec(spec: dict) -> dict:
     keys = [p[1] if p[0] == 'actor' else (p[1] or ':' + p[2]) for p in parts]
     if len(set(keys)) != len(keys):
         raise VppError('Uczestnicy muszą mieć unikalne nazwy (aktor po nazwie, obiekt po "name" albo ":Klasa").')
+    if not isinstance(spec['items'], list):
+        raise VppError('Pole items musi być listą.')
     items = _conv_items(spec['items'])
 
     def check(its):
@@ -795,6 +919,16 @@ def _frames_by_name(p: Project) -> Dict[str, str]:
     return out
 
 
+def _root_frame_id(d) -> str:
+    f = d.obj.get('_rootFrame')
+    if not isinstance(f, Raw):
+        raise VppError(f'Diagram {d.name} nie ma _rootFrame.')
+    fid = ref_id(f.text)
+    if not fid:
+        raise VppError(f'Diagram {d.name} ma pusty _rootFrame.')
+    return fid
+
+
 def _message_container(ed) -> str:
     """'relRoot:msgContainer' path, creating the Message container if needed."""
     return ed._rel_container('Message')
@@ -812,14 +946,24 @@ def build_sequence_diagrams(ed, specs: List[dict]) -> List[str]:
     for s in conv:
         if s['name'] in existing:
             raise VppError(f'Diagram {s["name"]!r} już istnieje. Usuń go najpierw (vpp_delete_sequence_diagram) albo zmień nazwę.')
+    old_author, old_rel = AUTHOR, REL_ROOT
     _ED, AUTHOR = ed, ed.author
     try:
-        mc_path = _message_container(ed)
-        REL_ROOT, mc = mc_path.split(':')
         model = Model(p)
         frame_ids = _frames_by_name(p)
         for s in conv:
             frame_ids[s['name']] = new_id()
+        # Validate every diagram (operations, fragments, refs) before touching the project.
+        sds = []
+        for s in conv:
+            sd = SD(model, s, frame_ids, None)
+            sd.run()
+            sd.layout()
+            sds.append(sd)
+        mc_path = _message_container(ed)
+        REL_ROOT, mc = mc_path.split(':', 1)
+        for sd in sds:
+            sd.mc = mc
         # frames living in a Model folder are referenced through the folder path (own frame, refersTo of a ref)
         fos = {s['name']: ed.resolve_folder(f) if f else None for s, f in zip(conv, folders)}
         prefix = {}
@@ -832,10 +976,7 @@ def build_sequence_diagrams(ed, specs: List[dict]) -> List[str]:
                 prefix[frame_ids[s['name']]] = ed.model_path(fos[s['name']].id)
         rx = re.compile('<(' + '|'.join(map(re.escape, prefix)) + ')(?=[:>])') if prefix else None
         report = []
-        for s in conv:
-            sd = SD(model, s, frame_ids, mc)
-            sd.run()
-            sd.layout()
+        for s, sd in zip(conv, sds):
             me_rows, de_rows, (did, name, dtext), msg_ids = sd.build(None)
             fo = fos[name]
             F = frame_ids[name]
@@ -872,12 +1013,14 @@ def build_sequence_diagrams(ed, specs: List[dict]) -> List[str]:
         return report
     finally:
         _ED = None
+        AUTHOR = old_author
+        REL_ROOT = old_rel
 
 
 def delete_sequence_diagram(ed, name: str) -> str:
     p = ed.p
     d = p.find_diagram(name, 'InteractionDiagram')
-    frame = ref_id(d.obj.get('_rootFrame').text)
+    frame = _root_frame_id(d)
     # every model element owned (transitively) by the frame
     owned, frontier = {frame}, [frame]
     while frontier:
@@ -894,8 +1037,14 @@ def delete_sequence_diagram(ed, name: str) -> str:
     # refs from other diagrams to this frame
     for i, r in p.me.items():
         if r.model_type == 'InteractionOccurrence' and i not in owned and ref_id(r.obj.text('refersTo') or '') == frame:
-            user = next((dd.name for dd in p.dg.values() if dd.model_type == 'InteractionDiagram'
-                         and _under(p, i, ref_id(dd.obj.get('_rootFrame').text))), '?')
+            user = '?'
+            for dd in p.dg.values():
+                if dd.model_type != 'InteractionDiagram':
+                    continue
+                rf = dd.obj.get('_rootFrame')
+                if isinstance(rf, Raw) and _under(p, i, ref_id(rf.text)):
+                    user = dd.name
+                    break
             raise VppError(f'Diagram {name} jest użyty przez ref w diagramie {user}. Usuń najpierw tamten diagram albo jego ref.')
     gone = owned | msgs
     for c in p.me.values():
@@ -903,7 +1052,7 @@ def delete_sequence_diagram(ed, name: str) -> str:
             continue
         v = c.obj.get('Child')
         if isinstance(v, Lst):
-            keep = [it for it in v.items if not (isinstance(it, Raw) and it.text.strip('<>').split(':')[-1] in gone)]
+            keep = [it for it in v.items if not (isinstance(it, Raw) and ref_id(it.text) in gone)]
             if len(keep) != len(v.items):
                 v.items = keep
                 if not keep and c.model_type == 'Model':
@@ -923,7 +1072,8 @@ def delete_sequence_diagram(ed, name: str) -> str:
     ed.dirty_dg.discard(d.id)
     for lst in (p.root_list, p.diagram_list):
         v = lst.get('Child')
-        v.items = [it for it in v.items if ref_id(it.text) not in (frame, d.id)]
+        if isinstance(v, Lst):
+            v.items = [it for it in v.items if not (isinstance(it, Raw) and ref_id(it.text) in (frame, d.id))]
     # drop the diagram from every owner's _subDiagrams list (quoted ids, as VP writes them; refs tolerated)
     for m in p.me.values():
         sd = m.obj.get('_subDiagrams')
@@ -945,10 +1095,10 @@ def delete_sequence_diagram(ed, name: str) -> str:
 
 def describe_sequence_diagram(p: Project, name: str) -> dict:
     d = p.find_diagram(name, 'InteractionDiagram')
-    frame = ref_id(d.obj.get('_rootFrame').text)
+    frame = _root_frame_id(d)
     parts = []
     for rr in d.obj.refs('Child'):
-        sh = p.de.get(rr.split(':')[-1])
+        sh = p.de.get(ref_id(rr))
         if sh and sh.model_type in ('InteractionLifeLine', 'InteractionActor'):
             m = p.me.get(sh.model)
             if m:
@@ -978,15 +1128,19 @@ def describe_sequence_diagram(p: Project, name: str) -> dict:
             continue
         at = r.obj.get('actionType')
         op = at.get('operation') if isinstance(at, Obj) else None
-        kind = {'2': 'create', '3': 'self'}.get(r.obj.text('type') or '', 'return' if isinstance(at, Obj) and at.type == 'ActionTypeReturn' else 'call')
+        kind = message_kind(r.obj)
         label = r.name
         if isinstance(op, Raw):
-            cls_id, oid = op.text.strip('<>').split('$')
-            cls = p.me.get(cls_id.split(':')[-1])
-            o = next((x for x in cls.obj.children() if x.id == oid), None) if cls else None
-            label = f'{o.name}()' if o else '?'
-        msgs.append((r.obj.text('sequenceNumber') or '', kind, lname.get(fe.strip('<>').split(':')[-1], '?'),
-                     lname.get(te.strip('<>').split(':')[-1], '?'), label))
+            try:
+                cls_id, oid = op.text.strip('<>').split('$', 1)
+            except ValueError:
+                pass
+            else:
+                cls = p.me.get(ref_id(cls_id))
+                o = next((x for x in cls.obj.children() if x.id == oid), None) if cls else None
+                label = f'{o.name}()' if o else '?'
+        msgs.append((r.obj.text('sequenceNumber') or '', kind, lname.get(ref_id(fe), '?'),
+                     lname.get(ref_id(te), '?'), label))
 
     def key(s):
         return [int(x) for x in s[0].split('.') if x.isdigit()]
@@ -994,8 +1148,13 @@ def describe_sequence_diagram(p: Project, name: str) -> dict:
     frags = []
     for i, r in p.me.items():
         if r.model_type == 'CombinedFragment' and _under(p, i, frame):
-            ops = [p.me[x.split(':')[-1]] for x in r.obj.refs('Child') if x.split(':')[-1] in p.me]
-            frags.append({'_name': _natkey(r.name or ''), 'operator': OPERATOR_NAME.get(int(r.obj.text('interactionOperator') or 0), r.obj.text('interactionOperator')),
+            ops = [p.me[ref_id(x)] for x in r.obj.refs('Child') if ref_id(x) in p.me]
+            code = r.obj.text('interactionOperator')
+            try:
+                opname = OPERATOR_NAME.get(int(code or 0), code)
+            except ValueError:
+                opname = code
+            frags.append({'_name': _natkey(r.name or ''), 'operator': opname,
                           'guards': [o.obj.get('guard').text('constraint') if isinstance(o.obj.get('guard'), Obj) else None for o in ops]})
     frags.sort(key=lambda f: f.pop('_name'))
     by_frame = {ref_id(x.obj.get('_rootFrame').text): x.name for x in p.dg.values()
@@ -1010,7 +1169,7 @@ def describe_sequence_diagram(p: Project, name: str) -> dict:
 
 def _natkey(s):
     import re as _re
-    return [int(x) if x.isdigit() else x for x in _re.split(r'(\d+)', s)]
+    return [int(x) if x.isdigit() else x for x in _re.split(r'(\d+)', s or '')]
 
 
 def _under(p: Project, i: str, frame: str) -> bool:

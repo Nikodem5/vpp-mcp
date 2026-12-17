@@ -14,12 +14,12 @@ Geometry conventions (see docs/format-sequence-diagrams.md, sections 4 and 7):
 """
 import math
 import os
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, Optional, Tuple
 
 from .notation import Obj, Raw
-from .project import Project, VppError, Row
+from .project import Project, VppError, Row, ref_id
 from .render import BLACK, _font
-from .sequence import OPERATOR_NAME
+from .sequence import OPERATOR_NAME, message_kind
 
 _HEAD_H = 34           # height of a lifeline head box (a create message arrives at its middle: 17 px)
 _ACTOR_LINE_Y = 54     # an actor's dashed line starts this far below its top
@@ -29,13 +29,6 @@ _MAX_PIXELS = 60_000_000
 
 
 # ------------------------------------------------------------------ small helpers
-def _ref_id(r) -> Optional[str]:
-    """'<Diagram:ShapeId>' -> 'ShapeId'."""
-    if isinstance(r, Raw):
-        return r.text.strip("<>").split(":")[-1].split("$")[0]
-    return None
-
-
 def _raw_geom(s: Row) -> Tuple[int, int, int, int]:
     o = s.obj
     return tuple(int(float(o.text(k, "0") or 0)) for k in ("x", "y", "width", "height"))  # type: ignore
@@ -88,19 +81,21 @@ def _unit(a, b):
 
 # ------------------------------------------------------------------ model lookups
 def _op_signature(p: Project, op: Raw) -> Optional[str]:
-    """'<Class$opId>' -> 'name(p : T, ...) : Ret' (constructors without a return type), as VP prints it."""
+    """'<Class$opId>' -> 'name(p : T, ...) : Ret' (constructors/untyped operations without a return type), as VP prints it."""
     try:
-        cls_id, oid = op.text.strip("<>").split("$")
+        cls_id, oid = op.text.strip('<>"').split("$", 1)
     except ValueError:
         return None
-    cls = p.me.get(cls_id.split(":")[-1])
+    cls = p.me.get(ref_id(cls_id))
     if not cls:
         return None
     for o in cls.obj.children():
         if o.id == oid and o.type == "Operation":
             ps = ", ".join(f"{x.name} : {p.type_text(x)}" for x in o.children() if x.type == "Parameter")
-            ctor = not o.has("returnType") and not o.has("returnType_string") and o.name == cls.name
-            return f"{o.name}({ps})" + ("" if ctor else f" : {p.type_text(o, 'returnType')}")
+            has_ret = o.has("returnType") or o.has("returnType_string")
+            ret = p.type_text(o, "returnType") if has_ret else ""
+            suffix = f" : {ret}" if ret and ret != "void" else ""
+            return f"{o.name}({ps}){suffix}"
     return None
 
 
@@ -108,23 +103,12 @@ def _message_info(p: Project, me: Row) -> Tuple[str, str]:
     """(kind, label) of a message model element. kind: call | return | create | self | signal."""
     o = me.obj
     at = o.get("actionType")
-    typ = o.text("type") or ""
     sig = None
     if isinstance(at, Obj):
         op = at.get("operation")
         if isinstance(op, Raw):
             sig = _op_signature(p, op)
-    is_return = isinstance(at, Obj) and at.type == "ActionTypeReturn"
-    if typ == "2":
-        kind = "create"
-    elif typ == "3":
-        kind = "self"
-    elif is_return:
-        kind = "return"
-    elif isinstance(at, Obj) and at.type not in ("ActionTypeCall", "ActionTypeReturn"):
-        kind = "signal"
-    else:
-        kind = "call"
+    kind = message_kind(o)
     name = (me.name or "").strip()
     if kind == "create":
         text = "create" + (" " + sig if sig else (" " + name if name and name != "create" else ""))
@@ -172,7 +156,11 @@ def render_sequence_diagram(path: str, diagram: str, out_png: str, scale: float 
         from PIL import Image, ImageDraw
     except ImportError as e:
         raise VppError("Do podglądu potrzebna jest biblioteka Pillow: python -m pip install pillow") from e
-    if scale <= 0:
+    try:
+        scale_ok = isinstance(scale, (int, float)) and math.isfinite(scale) and scale > 0
+    except TypeError:
+        scale_ok = False
+    if not scale_ok:
         raise VppError("scale musi być dodatnie.")
     p = Project(path)
     try:
@@ -204,14 +192,22 @@ def render_sequence_diagram(path: str, diagram: str, out_png: str, scale: float 
         for s in shapes:
             if s.model_type != "Message":
                 continue
-            f, t = _ref_id(s.obj.get("_fromShape")), _ref_id(s.obj.get("_toShape"))
+            fs, tsh = s.obj.get("_fromShape"), s.obj.get("_toShape")
+            if not (isinstance(fs, Raw) and isinstance(tsh, Raw)):
+                continue
+            f, t = ref_id(fs.text), ref_id(tsh.text)
             if f not in by_id or t not in by_id:
                 continue
             raw = []
             for q in s.obj.text("_points", "").strip(";").split(";"):
                 if q.strip():
-                    a, b = q.split(",")[:2]
-                    raw.append((int(float(a)), int(float(b))))
+                    parts = q.split(",")
+                    if len(parts) < 2:
+                        continue
+                    try:
+                        raw.append((int(float(parts[0])), int(float(parts[1]))))
+                    except ValueError:
+                        continue
             if len(raw) < 2:
                 continue
             fx, fy = pos[f]
@@ -229,7 +225,6 @@ def render_sequence_diagram(path: str, diagram: str, out_png: str, scale: float 
             if s.model_type == "InteractionOperand" and s.model:
                 operand_shapes[s.model] = s
         frags = []      # (shape, operator, box, [(operand box, guard)])
-        used_operands = set()
         for s in cfs:
             me = p.me.get(s.model) if s.model else None
             code = me.obj.text("interactionOperator") if me else None
@@ -242,11 +237,10 @@ def render_sequence_diagram(path: str, diagram: str, out_png: str, scale: float 
             dx, dy = cx - rx, cy - ry            # how far this fragment was moved by its parent chain
             ops = []
             for rid in (me.obj.refs("Child") if me else []):
-                oid = rid.split(":")[-1]
+                oid = ref_id(rid)
                 osh = operand_shapes.get(oid)
                 if osh is None:
                     continue
-                used_operands.add(osh.id)
                 ox, oy, ow, oh = box(osh)
                 if (dx or dy) and not vp_like_children:
                     # operands stored in the coordinates of their fragment (relative) move with it; absolute ones stay
@@ -261,7 +255,8 @@ def render_sequence_diagram(path: str, diagram: str, out_png: str, scale: float 
             if s.model_type == "InteractionOccurrence":
                 me = p.me.get(s.model) if s.model else None
                 name = (me.name or "") if me else ""
-                rt = _ref_id(me.obj.get("refersTo")) if me else None
+                rv = me.obj.get("refersTo") if me else None
+                rt = ref_id(rv.text) if isinstance(rv, Raw) else None
                 if rt and rt in p.dg and (not name or name == "InteractionUse"):
                     name = p.dg[rt].name or name
                 refs.append((name, box(s)))
@@ -309,6 +304,8 @@ def render_sequence_diagram(path: str, diagram: str, out_png: str, scale: float 
         grow(fx0, fy0, fx1, fy1)
         x0, y0, x1, y1 = min(xs) - 40, min(ys) - 40, max(xs) + 40, max(ys) + 40
         W, H = int((x1 - x0) * scale), int((y1 - y0) * scale)
+        if W <= 0 or H <= 0:
+            raise VppError(f"Niepoprawne wymiary obrazu ({W}x{H}); sprawdź scale.")
         if W * H > _MAX_PIXELS:
             raise VppError(f"Obraz byłby za duży ({W}x{H} px); zmniejsz scale (np. {round(scale * 0.5, 2)}).")
         im = Image.new("RGB", (W, H), "white")

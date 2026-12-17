@@ -6,11 +6,11 @@ through classes, crossings, distances, crowded places.
 """
 import math
 import os
-from typing import List, Optional, Tuple
+from typing import Optional, Tuple
 
 
 from .notation import Raw
-from .project import Project, VppError
+from .project import Project, VppError, ref_id
 
 BLUE = (122, 207, 245)
 BLACK = (0, 0, 0)
@@ -41,10 +41,23 @@ def _points(shape, shapes_by_id, p: Project):
     f, t = shape.obj.get("_fromShape"), shape.obj.get("_toShape")
     if not (isinstance(f, Raw) and isinstance(t, Raw)):
         return None
-    fid, tid = f.text.strip("<>").split(":")[-1], t.text.strip("<>").split(":")[-1]
+    fid, tid = ref_id(f.text), ref_id(t.text)
     if fid not in shapes_by_id or tid not in shapes_by_id:
         return None
-    raw = [tuple(int(v) for v in q.split(",")) for q in shape.obj.text("_points").strip(";").split(";") if q]
+    ptext = shape.obj.text("_points")
+    if not ptext:
+        return None
+    raw = []
+    for q in ptext.strip(";").split(";"):
+        if not q.strip():
+            continue
+        parts = q.split(",")
+        if len(parts) < 2:
+            return None
+        try:
+            raw.append((int(float(parts[0])), int(float(parts[1]))))
+        except ValueError:
+            return None
     if len(raw) < 2:
         return None
     fg, tg = p.geometry(shapes_by_id[fid]), p.geometry(shapes_by_id[tid])
@@ -56,6 +69,12 @@ def _points(shape, shapes_by_id, p: Project):
 
 def render_class_diagram(path: str, diagram: Optional[str], out_png: str, scale: float = 1.0,
                          crop: Optional[Tuple[int, int, int, int]] = None) -> str:
+    try:
+        scale_ok = isinstance(scale, (int, float)) and math.isfinite(scale) and scale > 0
+    except TypeError:
+        scale_ok = False
+    if not scale_ok:
+        raise VppError("scale musi być dodatnie.")
     try:
         from PIL import Image, ImageDraw
     except ImportError as e:
@@ -87,10 +106,13 @@ def render_class_diagram(path: str, diagram: Optional[str], out_png: str, scale:
             ally += [q[1] for q in pts]
         x0, y0, x1, y1 = crop or (min(allx) - 40, min(ally) - 40, max(allx) + 40, max(ally) + 40)
         W, H = int((x1 - x0) * scale), int((y1 - y0) * scale)
+        if W <= 0 or H <= 0:
+            raise VppError(f"Niepoprawne wymiary obrazu ({W}x{H}); sprawdź scale i obszar crop.")
         if W * H > 60_000_000:
             raise VppError(f"Obraz byłby za duży ({W}x{H}); zmniejsz scale albo podaj crop.")
         im = Image.new("RGB", (W, H), "white")
         dr = ImageDraw.Draw(im)
+        lw = max(1, int(round(scale)))
         fs = max(8, int(round(11 * scale)))
         f_reg, f_bold = _font("regular", fs), _font("bold", fs)
 
@@ -107,9 +129,9 @@ def render_class_diagram(path: str, diagram: Optional[str], out_png: str, scale:
             kind = s.model_type
             dashed = kind in ("Usage", "Dependency", "Realization")
             col = BLACK
-            _line(dr, [T(*q) for q in pts], col, dashed, max(1, int(scale)))
+            _line(dr, [T(*q) for q in pts], col, dashed, lw, scale)
             f_end, t_end = pts[0], pts[-1]
-            f_dir, t_dir = _dir(pts[1], pts[0]), _dir(pts[-2], pts[-1])
+            f_dir, t_dir = _end_dir(pts, True), _end_dir(pts, False)
             if kind in ("Generalization", "Realization"):
                 _tri(dr, T(*f_end), f_dir, scale)                      # arrow head at the super type / interface (from end)
             elif kind in ("Usage", "Dependency"):
@@ -126,14 +148,14 @@ def render_class_diagram(path: str, diagram: Optional[str], out_png: str, scale:
                 if eb["navigable"] == "2":
                     _arrow(dr, T(*f_end), f_dir, scale)
                 for tag, end, pt, dirv in (("A", ea, f_end, f_dir), ("B", eb, t_end, t_dir)):
-                    for kind, val in (("multiplicity", end["multiplicity"]), ("role", end["role"])):
+                    for label_kind, val in (("multiplicity", end["multiplicity"]), ("role", end["role"])):
                         if not val:
                             continue
-                        rect = _rect(s.obj.get(f"{kind}{tag}Rectangle"))
-                        if rect is not None and s.obj.text(f"has{kind.capitalize()}{tag}Shape") == "T":
+                        rect = _rect(s.obj.get(f"{label_kind}{tag}Rectangle"))
+                        if rect is not None and s.obj.text(f"has{label_kind.capitalize()}{tag}Shape") == "T":
                             notes.append((val, (pt[0] + rect[0] + rect[2] / 2, pt[1] + rect[1] + rect[3] / 2), "centre"))
                         else:
-                            notes.append((val, pt, (dirv, 0 if kind == "multiplicity" else 1)))
+                            notes.append((val, pt, (dirv, 0 if label_kind == "multiplicity" else 1)))
             if r is not None:
                 st = p.stereotype_names(r.obj)
                 if st:
@@ -147,7 +169,9 @@ def render_class_diagram(path: str, diagram: Optional[str], out_png: str, scale:
         # ---- classes
         for sid, s in classes.items():
             x, y, w, h = boxes[sid]
-            m = p.me[s.model]
+            m = p.me.get(s.model) if s.model else None
+            if m is None:
+                continue
             dr.rectangle([T(x, y), T(x + w, y + h)], fill=BLUE, outline=BLACK)
             sts = ([("Interface")] if p.kind_of(m) == "interface" else []) + p.user_stereotypes(m)
             if p.kind_of(m) == "enumeration":
@@ -160,7 +184,7 @@ def render_class_diagram(path: str, diagram: Optional[str], out_png: str, scale:
             yy += 21
             ml = p.member_lines(m)
             if ml["attributes"] or ml["operations"] or ml["literals"]:
-                dr.line([T(x, yy - 2), T(x + w, yy - 2)], fill=BLACK, width=1)
+                dr.line([T(x, yy - 2), T(x + w, yy - 2)], fill=BLACK, width=lw)
             for lit in ml["literals"]:
                 text(x + 4, yy, lit)
                 yy += 15
@@ -168,7 +192,7 @@ def render_class_diagram(path: str, diagram: Optional[str], out_png: str, scale:
                 _member(dr, T, x + 4, yy, a_, f_reg, scale)
                 yy += 15
             if ml["attributes"] and ml["operations"]:
-                dr.line([T(x, yy + 1), T(x + w, yy + 1)], fill=BLACK, width=1)
+                dr.line([T(x, yy + 1), T(x + w, yy + 1)], fill=BLACK, width=lw)
                 yy += 6
             for o in ml["operations"]:
                 _member(dr, T, x + 4, yy, o, f_reg, scale)
@@ -218,13 +242,24 @@ def _dir(a, b):
     return dx / n, dy / n
 
 
-def _line(dr, pts, col, dashed, width):
+def _end_dir(pts, at_start):
+    """Direction from the end segment towards the tip, skipping zero-length end segments."""
+    tip = pts[0] if at_start else pts[-1]
+    seq = pts[1:] if at_start else reversed(pts[:-1])
+    for q in seq:
+        if math.hypot(q[0] - tip[0], q[1] - tip[1]) > 1e-9:
+            return _dir(q, tip)
+    return (1.0, 0.0)
+
+
+def _line(dr, pts, col, dashed, width, scale=1.0):
     if not dashed:
         dr.line(pts, fill=col, width=width)
         return
+    unit = max(1.0, 8.0 * scale)
     for (x0, y0), (x1, y1) in zip(pts, pts[1:]):
         L = math.hypot(x1 - x0, y1 - y0)
-        n = max(1, int(L // 8))
+        n = max(1, int(L // unit))
         for i in range(n):
             a, b = i / n, (i + 0.55) / n
             dr.line([(x0 + (x1 - x0) * a, y0 + (y1 - y0) * a), (x0 + (x1 - x0) * b, y0 + (y1 - y0) * b)], fill=col, width=width)
@@ -263,5 +298,5 @@ def _member(dr, T, x, y, m, font, scale):
     if m.get("static"):
         tw = dr.textlength(m["text"], font=font) / scale
         a, b = T(x, y + 13), T(x + tw, y + 13)
-        dr.line([a, b], fill=BLACK, width=1)
+        dr.line([a, b], fill=BLACK, width=max(1, int(round(scale))))
 

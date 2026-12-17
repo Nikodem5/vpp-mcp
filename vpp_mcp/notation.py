@@ -120,6 +120,9 @@ def string(s: str) -> Raw:
     return Raw('"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"')
 
 
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\"}
+
+
 def unquote(t: str) -> str:
     if not (t.startswith('"') and t.endswith('"')):
         return t
@@ -127,7 +130,8 @@ def unquote(t: str) -> str:
     while i < len(body):
         ch = body[i]
         if ch == "\\" and i + 1 < len(body):
-            out.append(body[i + 1])
+            nxt = body[i + 1]
+            out.append(_ESCAPES.get(nxt, "\\" + nxt))
             i += 2
             continue
         out.append(ch)
@@ -153,6 +157,12 @@ class _P:
             self.err(f"expected {lit!r}")
         self.i += len(lit)
 
+    def find(self, lit):
+        j = self.s.find(lit, self.i)
+        if j < 0:
+            self.err(f"expected {lit!r}")
+        return j
+
     def skip_ws(self):
         while self.i < len(self.s) and self.s[self.i] in " \t\r\n":
             self.i += 1
@@ -175,7 +185,7 @@ class _P:
         self.err("unterminated string")
 
     def header(self) -> Tuple[str, Optional[str], str, Optional[str]]:
-        j = self.s.index(":", self.i)
+        j = self.find(":")
         oid = self.s[self.i:j]
         self.i = j + 1
         if self.peek() == '"':
@@ -183,13 +193,13 @@ class _P:
             name = unquote(raw)
             name_raw = raw
         else:
-            j = self.s.index(":", self.i)
+            j = self.find(":")
             raw = self.s[self.i:j]
             self.i = j
             name = None if raw == "NULL" else raw
             name_raw = raw
         self.expect(":")
-        j = self.s.index(" {", self.i)
+        j = self.find(" {")
         typ = self.s[self.i:j]
         self.i = j
         self.expect(" {\n")
@@ -202,7 +212,7 @@ class _P:
             if self.s.startswith(closing, self.i):
                 self.i += len(closing)
                 return out
-            j = self.s.index("=", self.i)
+            j = self.find("=")
             key = self.s[self.i:j]
             self.i = j + 1
             val = self.value()
@@ -225,7 +235,7 @@ class _P:
         if c == '"':
             return Raw(self.quoted())
         if c == "<":
-            j = self.s.index(">", self.i)
+            j = self.find(">")
             t = self.s[self.i:j + 1]
             self.i = j + 1
             return Raw(t)
@@ -254,7 +264,7 @@ class _P:
         while True:
             self.skip_tabs()
             if self.peek() == "@":
-                j = self.s.index("=", self.i)
+                j = self.find("=")
                 key = self.s[self.i + 1:j]
                 self.i = j + 1
                 v = self.value()
@@ -271,12 +281,65 @@ class _P:
             return Lst(items)
 
 
+def _normalize(s: str) -> Tuple[str, bool]:
+    """Normalize structural CRLF to LF, keeping quoted string contents verbatim."""
+    out, i, in_str, saw_crlf = [], 0, False, False
+    while i < len(s):
+        c = s[i]
+        if in_str:
+            out.append(c)
+            if c == "\\" and i + 1 < len(s):
+                out.append(s[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            i += 1
+        elif c == '"':
+            in_str = True
+            out.append(c)
+            i += 1
+        elif c == "\r" and i + 1 < len(s) and s[i + 1] == "\n":
+            saw_crlf = True
+            out.append("\n")
+            i += 2
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), saw_crlf
+
+
+def _to_crlf(out: str) -> str:
+    """Convert structural LF to CRLF, keeping quoted string contents verbatim."""
+    res, i, in_str = [], 0, False
+    while i < len(out):
+        c = out[i]
+        if in_str:
+            res.append(c)
+            if c == "\\" and i + 1 < len(out):
+                res.append(out[i + 1])
+                i += 2
+                continue
+            if c == '"':
+                in_str = False
+            i += 1
+        elif c == '"':
+            in_str = True
+            res.append(c)
+            i += 1
+        elif c == "\n":
+            res.append("\r\n")
+            i += 1
+        else:
+            res.append(c)
+            i += 1
+    return "".join(res)
+
+
 def parse(s: str) -> Obj:
     # Some VP files (e.g. VP's own samples) store whole definitions with CRLF.
     # Parse the LF form and remember the convention on the root; dump() restores it.
-    crlf = "\r\n" in s
-    if crlf:
-        s = s.replace("\r\n", "\n")
+    s, crlf = _normalize(s)
     p = _P(s)
     oid, name, typ, nraw = p.header()
     ents = p.entries("}")
@@ -318,7 +381,7 @@ def _entry(k, v, d: int) -> str:
 
 def dump(o: Obj) -> str:
     out = _hdr(o) + "".join(_entry(k, v, 1) for k, v in o.entries) + "}"
-    return out.replace("\n", "\r\n") if o.crlf else out
+    return _to_crlf(out) if o.crlf else out
 
 
 def roundtrip_ok(s: str) -> bool:

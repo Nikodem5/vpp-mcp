@@ -1,5 +1,5 @@
 import pytest
-from vpp_mcp.notation import parse, dump, Lst, Raw, roundtrip_ok
+from vpp_mcp.notation import parse, dump, Lst, Raw, roundtrip_ok, unquote, Obj, NotationError
 
 
 @pytest.mark.parametrize("s", [
@@ -48,3 +48,33 @@ def test_crlf_edit_keeps_convention():
 def test_lf_stays_lf_and_mixed_not_roundtrip():
     assert not parse(CRLF_CASES[0].replace("\r\n", "\n")).crlf
     assert not roundtrip_ok('X:"a":Class {\r\n\tF=();\n}')
+
+
+def test_unquote_handles_escapes():
+    assert unquote(r'"a\nb\tc\rd\\e\"f"') == 'a\nb\tc\rd\\e"f'
+    o = parse('X:"a\\nb":Class {\n\tdoc="x\\ty";\n}')
+    assert o.name == 'a\nb'
+    assert o.text('doc') == 'x\ty'
+
+
+@pytest.mark.parametrize("bad", [
+    "X",
+    'X:"a":Class\n\tF=1;\n}',
+    'X:"a":Class {\n\tbad\n}',
+    'X:"a":Class {\n\tF=<abc\n}',
+    'X:"a":Class {\n\tL=(\n\t\t@k\n\t);\n}',
+])
+def test_parse_errors_are_notation_error(bad):
+    with pytest.raises(NotationError):
+        parse(bad)
+
+
+def test_crlf_dump_preserves_lf_inside_quoted_string():
+    s = 'X:"a":Class {\r\n\tdoc="line1\nline2";\r\n}'
+    o = parse(s)
+    assert o.crlf
+    assert dump(o) == s
+    assert roundtrip_ok(s)
+    o2 = Obj('X', 'a', 'Class', [('doc', Raw('"line1\nline2"'))], crlf=True)
+    assert '\r\n' in dump(o2)
+    assert 'doc="line1\nline2";\r\n' in dump(o2)

@@ -710,7 +710,45 @@ class Editor:
         return top[0]
 
     def _template_class_shape(self, diagram: str) -> Obj:
-        return parse(_CLASS_SHAPE_TEMPLATE)
+        src = None
+        for r in self._class_shapes(diagram):
+            src = r
+            break
+        if src is None:
+            for d in self.p.class_diagrams():            # an empty diagram: borrow the style of any other class diagram
+                for r in self._class_shapes(d.id):
+                    src = r
+                    break
+                if src is not None:
+                    break
+        o = parse(dump(src.obj)) if src is not None else parse(_CLASS_SHAPE_TEMPLATE)
+        self._sanitize_shape_copy(o)
+        return o
+
+    def _sanitize_shape_copy(self, o: Obj):
+        """Make a copied Class shape safe to reuse for another class: fresh nested IDs, no source links or
+        per-instance display flags. Geometry and caption sizes are overwritten by ``_add_class_shape``."""
+        for k in ("interfaceBall", "metaModelElement", "_parent", "x", "y", "width", "height",
+                  "captionWidth", "captionHeight"):
+            if o.has(k):
+                o.remove(k)
+        cap = o.get("_captionUIModel")
+        if isinstance(cap, Lst):
+            for it in cap.items:
+                if isinstance(it, At) and it.key in ("width", "height"):
+                    it.value = Raw("0")
+
+        def fresh_ids(v):
+            if isinstance(v, Obj):
+                v.id = self.new_id()
+                for _, x in v.entries:
+                    fresh_ids(x)
+            elif isinstance(v, Lst):
+                for it in v.items:
+                    fresh_ids(it.value if isinstance(it, At) else it)
+
+        for _, v in o.entries:
+            fresh_ids(v)
 
     def _free_spot(self, diagram: str, w: int, h: int, near: Optional[Row] = None) -> Tuple[int, int]:
         """A position for a new w x h shape: next to the ``near`` shape when given, else below everything."""
@@ -1050,6 +1088,16 @@ class Editor:
         sa = self.p.shape_of(a.id, d.id) if d else None
         sb = self.p.shape_of(b.id, d.id) if d else None
         draw = bool(sa and sb)
+        note = ""
+        if not draw:
+            if d is None:
+                note = " (bez linii: brak diagramu klas)"
+            else:
+                missing = [c.name for c, sh in ((a, sa), (b, sb)) if sh is None]
+                if len(missing) == 1:
+                    note = f" (bez linii na diagramie {d.name}: klasa {missing[0]} nie jest na nim narysowana)"
+                else:
+                    note = f" (bez linii na diagramie {d.name}: klasy {', '.join(missing)} nie są na nim narysowane)"
         rid = self.new_id()
         if kind in ("generalization", "realization", "dependency", "usage"):
             mtype = {"generalization": "Generalization", "realization": "Realization"}.get(kind, "Usage")
@@ -1081,7 +1129,7 @@ class Editor:
                 self.append_to_diagram(d.id, vid)
             txt = {"Generalization": f"{a.name} --|> {b.name}", "Realization": f"{a.name} ..|> {b.name}"}.get(
                 mtype, f"{a.name} ..> {b.name}" + (f" «{stereotype}»" if stereotype else ""))
-            return "Dodano relację " + txt
+            return "Dodano relację " + txt + note
         if kind not in ("association", "directed", "directed association", "aggregation", "composition"):
             raise VppError("kind: generalization, realization, dependency, association, directed, aggregation, composition")
         agg = {"composition": "67", "aggregation": "66"}.get(kind)
@@ -1109,7 +1157,8 @@ class Editor:
         sym = {"composition": "*--", "aggregation": "o--"}.get(kind, "-->" if nav_from else "--")
         la = " ".join(v for v in (source_multiplicity, source_role) if v)
         lb = " ".join(v for v in (target_multiplicity, target_role) if v)
-        return f"Dodano {kind}: {a.name}" + (f' "{la}"' if la else "") + f" {sym}" + (f' "{lb}"' if lb else "") + f" {b.name}"
+        return (f"Dodano {kind}: {a.name}" + (f' "{la}"' if la else "") + f" {sym}"
+                + (f' "{lb}"' if lb else "") + f" {b.name}" + note)
 
     def _end(self, side, cls_id, mult, role, aggregation, navigable) -> Obj:
         t = self.ts()
@@ -1174,13 +1223,25 @@ class Editor:
         fid, tid = ref_id(f.text), ref_id(t.text)
         if fid not in self.p.de or tid not in self.p.de:
             return
-        g = _connector_geometry(self.p.geometry(self.p.de[fid]), self.p.geometry(self.p.de[tid]))
+        gf, gt = self.p.geometry(self.p.de[fid]), self.p.geometry(self.p.de[tid])
+        g = _connector_geometry(gf, gt)
         o = r.obj
         o.set("_points", Raw(f'"{g["points"]}"'))
         for k, v in (("x", g["x"]), ("y", g["y"]), ("width", g["w"]), ("height", g["h"])):
             o.set(k, Raw(str(v)))
         o.remove("connectorStyle")
-        _clear_end_labels(o)
+        if r.model_type == "Association":
+            _clear_end_labels(o)
+            r_model = self.p.me.get(r.model) if r.model else None
+            a, b = (r_model.obj.get("from"), r_model.obj.get("to")) if r_model is not None else (None, None)
+            if isinstance(a, Obj) and isinstance(b, Obj):
+                ea, eb = self.p._end(a), self.p._end(b)
+                deco = {"A": ea["aggregation"] in ("66", "67") or eb["navigable"] == "2",
+                        "B": eb["aggregation"] in ("66", "67") or ea["navigable"] == "2"}
+                first, last = _points_ends(g["points"])
+                for tag, end, pt, nrm in (("A", ea, first, _outward_normal(gf, first)),
+                                          ("B", eb, last, _outward_normal(gt, last))):
+                    self._place_labels(o, tag, end, pt, nrm, deco[tag])
         _set_caption(o, g["mid"], _first_point(g["points"]))
         self.dirty_de.add(r.id)
 
@@ -1267,6 +1328,34 @@ def _caption(mid, w, h, p0=(0, 0)):
 def _first_point(points: str):
     a, b = points.split(";")[0].split(",")
     return int(a), int(b)
+
+
+def _points_ends(points: str):
+    pts = [tuple(int(v) for v in q.split(",")) for q in points.split(";") if q.strip()]
+    return pts[0], pts[-1]
+
+
+def _outward_normal(g, pt) -> Tuple[int, int]:
+    """Outward unit normal of the border side of shape box ``g`` that point ``pt`` (relative to ``g``) lies on."""
+    _, _, w, h = g
+    px, py = pt
+    dl, dr, dt, db = abs(px), abs(w - px), abs(py), abs(h - py)
+    m = min(dl, dr, dt, db)
+    sides = []
+    if dl == m:
+        sides.append((-1, 0))
+    if dr == m:
+        sides.append((1, 0))
+    if dt == m:
+        sides.append((0, -1))
+    if db == m:
+        sides.append((0, 1))
+    if len(sides) == 1:
+        return sides[0]
+    cx, cy = w / 2.0, h / 2.0
+    if abs(px - cx) / max(w / 2.0, 1) >= abs(py - cy) / max(h / 2.0, 1):
+        return (-1, 0) if px < cx else (1, 0)
+    return (0, -1) if py < cy else (0, 1)
 
 
 def _set_caption(o: Obj, centre, p0, w=None, h=None):

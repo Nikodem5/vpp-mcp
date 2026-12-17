@@ -6,7 +6,7 @@ import pytest
 
 from vpp_mcp import layout
 from vpp_mcp.edit import Editor, _text_width, parse_attribute, parse_operation
-from vpp_mcp.notation import Lst, Raw, dump, parse, ref
+from vpp_mcp.notation import Lst, Obj, Raw, dump, parse, ref
 from vpp_mcp.project import Project, VppError, ref_id
 from vpp_mcp.verify import verify
 
@@ -277,7 +277,7 @@ def test_auto_route_fallback_resets_only_failed_connector(ed, monkeypatch):
     assert second.obj.get("hasRoleAShape") is None              # stale label cleared
 
 
-def test_reroute_clears_labels_and_connector_style(ed):
+def test_reroute_recomputes_labels_for_straight_line(ed):
     ed.add_class("A", x=40, y=40)
     ed.add_class("B", x=500, y=300)
     ed.add_relationship("association", "A", "B", source_multiplicity="1", source_role="a",
@@ -289,9 +289,46 @@ def test_reroute_clears_labels_and_connector_style(ed):
     assert conn.obj.get("multiplicityBRectangle") is not None
     ed.move_class("A", 100, 100, "CD")
     assert conn.obj.text("connectorStyle") is None
-    for k in ("hasMultiplicityAShape", "hasMultiplicityBShape", "hasRoleAShape", "hasRoleBShape",
-              "multiplicityARectangle", "multiplicityBRectangle", "roleARectangle", "roleBRectangle"):
-        assert conn.obj.get(k) is None, k
+    for k in ("hasMultiplicityAShape", "hasMultiplicityBShape", "hasRoleAShape", "hasRoleBShape"):
+        assert conn.obj.text(k) == "T", k
+    for k in ("multiplicityARectangle", "multiplicityBRectangle", "roleARectangle", "roleBRectangle"):
+        assert isinstance(conn.obj.get(k), Lst), k
+    # label rectangles are offsets from the line ends, so their centres must sit near the new straight line ends
+    raw = [tuple(int(v) for v in q.split(",")) for q in conn.obj.text("_points").split(";") if q]
+    assert len(raw) >= 2
+    a_shape = ed.p.shape_of(ed.p.find_class("A").id, d.id)
+    b_shape = ed.p.shape_of(ed.p.find_class("B").id, d.id)
+    ga, gb = ed.p.geometry(a_shape), ed.p.geometry(b_shape)
+    ends = {"A": (ga[0] + raw[0][0], ga[1] + raw[0][1]),
+            "B": (gb[0] + raw[-1][0], gb[1] + raw[-1][1])}
+    for tag, (ex, ey) in ends.items():
+        for kind in ("multiplicity", "role"):
+            rect = [int(x.text) for x in conn.obj.get(f"{kind}{tag}Rectangle").items]
+            cx = ex + rect[0] + rect[2] / 2
+            cy = ey + rect[1] + rect[3] / 2
+            assert abs(cx - ex) <= 80 and abs(cy - ey) <= 80, (tag, kind, rect, ends[tag])
+
+
+def test_cloned_class_shape_gets_fresh_nested_ids_and_drops_interface_ball(ed):
+    ed.add_class("A", x=40, y=40)
+    d = ed.p.find_diagram("CD")
+    src = ed.p.shape_of(ed.p.find_class("A").id, d.id)
+    src.obj.set("interfaceBall", Raw("T"))
+    src.obj.set("visibilityStyle", Raw("2"))                  # source styling must be inherited
+    nid = ed.new_id()
+    src.obj.set("NestedThing", Obj(nid, None, "Nested", []))
+    ed.touch(src)
+    ed.add_class("B", x=300, y=40)
+    ed.commit()
+    bsh = ed.p.shape_of(ed.p.find_class("B").id, d.id)
+    assert bsh.obj.get("interfaceBall") is None
+    assert bsh.obj.text("visibilityStyle") == "2"
+    nested = bsh.obj.get("NestedThing")
+    assert isinstance(nested, Obj) and nested.id != nid
+    assert src.obj.get("NestedThing").id == nid
+    errs = verify(ed.p.path)
+    assert not any("występuje" in e for e in errs)
+    assert errs == []
 
 
 def test_draw_relationships_handles_dangling_stereotype_list(ed):
@@ -314,6 +351,8 @@ def test_add_relationship_with_off_diagram_class(ed):
     ed.add_class("B", diagram="D2", x=40, y=40)
     res = ed.add_relationship("association", "A", "B", source_role="a", target_role="b", diagram="CD")
     assert "Dodano association" in res
+    assert "bez linii na diagramie CD" in res
+    assert "klasa B nie jest na nim narysowana" in res
     d = ed.p.find_diagram("CD")
     assert not any(s.model_type == "Association" for s in ed.p.shapes_on(d.id))  # no half connector
     ed.commit()
@@ -334,6 +373,19 @@ def test_add_relationship_with_off_diagram_class(ed):
     finally:
         p.close()
     assert verify(ed.p.path) == []
+
+
+def test_add_relationship_without_class_diagram_reports_it(ed, monkeypatch):
+    ed.add_class("A", x=40, y=40)
+    ed.add_class("B", x=300, y=40)
+
+    def no_diagram():
+        raise VppError("W projekcie nie ma diagramu klas.")
+
+    monkeypatch.setattr(ed, "_default_class_diagram", no_diagram)
+    res = ed.add_relationship("association", "A", "B")
+    assert "Dodano association" in res
+    assert "bez linii" in res and "brak diagramu klas" in res
 
 
 def test_remove_relationship_guards_null_child_and_resolve_folder_slash(ed):

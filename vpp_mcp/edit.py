@@ -22,12 +22,21 @@ _ATTR = re.compile(r"^\s*([+\-#~])?\s*([A-Za-z_ąćęłńóśźżĄĆĘŁŃÓŚ�
 _OP = re.compile(r"^\s*([+\-#~])?\s*([\wąćęłńóśźżĄĆĘŁŃÓŚŹŻ]+)\s*\((.*)\)\s*(?::\s*(.+?))?\s*$")
 
 
+def _check_visibility(vis: Optional[str], text: str) -> str:
+    if vis in ("#", "~"):
+        raise VppError(f"Widoczność {vis!r} w {text!r} nie jest obsługiwana: kod VP dla protected/package "
+                       f"nie jest potwierdzony. Użyj '+' (publiczna) albo '-' (prywatna).")
+    if vis not in (None, "+", "-"):
+        raise VppError(f"Widoczność {vis!r} w {text!r} nie jest obsługiwana. Użyj '+' albo '-'.")
+    return vis
+
+
 def parse_attribute(text: str):
     m = _ATTR.match(text)
     if not m:
         raise VppError(f"Nie rozumiem atrybutu {text!r}. Oczekuję np. '-email : String' albo '-alergeny : String [0..*]'.")
     vis, name, typ, mult = m.groups()
-    return {"vis": vis or "-", "name": name, "type": typ.strip(), "mult": mult}
+    return {"vis": _check_visibility(vis, text) or "-", "name": name, "type": typ.strip(), "mult": mult}
 
 
 def _split_params(s: str) -> List[str]:
@@ -52,6 +61,7 @@ def parse_operation(text: str):
     if not m:
         raise VppError(f"Nie rozumiem metody {text!r}. Oczekuję np. '+zaloguj(email : String, haslo : String) : boolean'.")
     vis, name, params, ret = m.groups()
+    vis = _check_visibility(vis, text)
     ps = []
     for p in _split_params(params):
         if ":" not in p:
@@ -143,22 +153,24 @@ class Editor:
             r = self.p.me[i]
             exists = c.execute("select 1 from MODEL_ELEMENT where ID=?", (i,)).fetchone()
             if exists:
-                c.execute("update MODEL_ELEMENT set DEFINITION=?, NAME=?, LAST_MOD_AT=? where ID=?",
-                          (dump(r.obj).encode("utf-8"), r.name, now_s, i))
+                c.execute("update MODEL_ELEMENT set DEFINITION=?, NAME=?, LAST_MOD_AT=?, PARENT_ID=? where ID=?",
+                          (dump(r.obj).encode("utf-8"), r.name, now_s, r.parent, i))
             else:
                 c.execute("insert into MODEL_ELEMENT (ID, USER_ID, USER_ID_PARENT, MODEL_TYPE, PARENT_ID, NAME, DEFINITION, MIRROR_SOURCE, AUTHOR, CREATE_AT, LAST_MOD_AT) values (?,?,?,?,?,?,?,?,?,?,?)",
                           (i, None, None, r.model_type, r.parent, r.name, dump(r.obj).encode("utf-8"), None, self.author, now_s, now_s))
         for i in self.dirty_de:
             r = self.p.de[i]
             if c.execute("select 1 from DIAGRAM_ELEMENT where ID=?", (i,)).fetchone():
-                c.execute("update DIAGRAM_ELEMENT set DEFINITION=? where ID=?", (dump(r.obj).encode("utf-8"), i))
+                c.execute("update DIAGRAM_ELEMENT set DEFINITION=?, MODEL_ELEMENT_ID=?, PARENT_ID=? where ID=?",
+                          (dump(r.obj).encode("utf-8"), r.model, r.parent, i))
             else:
                 c.execute("insert into DIAGRAM_ELEMENT (ID, SHAPE_TYPE, DIAGRAM_ID, MODEL_ELEMENT_ID, COMPOSITE_MODEL_ELEMENT_ADDRESS, REF_MODEL_ELEMENT_ADDRESS, PARENT_ID, DEFINITION) values (?,?,?,?,?,?,?,?)",
                           (i, r.model_type, r.diagram, r.model, getattr(r, "composite", None), None, r.parent, dump(r.obj).encode("utf-8")))
         for i in self.dirty_dg:
             r = self.p.dg[i]
             if c.execute("select 1 from DIAGRAM where ID=?", (i,)).fetchone():
-                c.execute("update DIAGRAM set DEFINITION=?, NAME=? where ID=?", (dump(r.obj).encode("utf-8"), r.name, i))
+                c.execute("update DIAGRAM set DEFINITION=?, NAME=?, PARENT_MODEL_ID=? where ID=?",
+                          (dump(r.obj).encode("utf-8"), r.name, r.parent, i))
             else:
                 c.execute("insert into DIAGRAM (ID, DIAGRAM_TYPE, PARENT_MODEL_ID, NAME, DEFINITION) values (?,?,?,?,?)",
                           (i, r.model_type, r.parent, r.name, dump(r.obj).encode("utf-8")))
@@ -230,7 +242,8 @@ class Editor:
         """The Model (folder in the Model Explorer) called ``name``; created at top level when missing.
         A name that exists several times needs a path ``Parent/Child``; missing path segments are created."""
         name = (name or "").strip()
-        if not name:
+        segs = [s.strip() for s in name.split("/") if s.strip()]
+        if not name or not segs:
             raise VppError("Nazwa folderu (Model) nie może być pusta.")
         models = self.p.by_type("Model")
 
@@ -244,7 +257,7 @@ class Editor:
         if hit or "/" not in name:
             return hit or self._new_model(name, None)
         cur = None
-        for seg in [s.strip() for s in name.split("/") if s.strip()]:
+        for seg in segs:
             nxt = pick([m for m in models if m.name == seg and m.parent == (cur.id if cur else None)], name)
             cur = nxt or self._new_model(seg, cur.id if cur else None)
             models = self.p.by_type("Model")
@@ -292,7 +305,6 @@ class Editor:
         m = re.match(r"^([\w.]+)\s*<(.+)>$", typ)
         if m:
             base, args = m.group(1), _split_params(m.group(2))
-            ent = self.type_entries(base, key)
             dets = []
             t = self.ts()
             for a in args:
@@ -390,8 +402,6 @@ class Editor:
         cls = self.p.find_class(cls_name)
         op = parse_operation(text)
         self._children(cls).items.append(self._operation_obj(op, cls.name, static, abstract))
-        if abstract and self.p.kind_of(cls) == "class":
-            pass
         self.touch(cls)
         self._grow(cls, 1, text)
         return f"{cls.name}: dodano metodę {text.strip()}" + (" {static}" if static else "") + (" {abstract}" if abstract else "")
@@ -420,6 +430,7 @@ class Editor:
         kids = cls.obj.get("Child")
         kids.items[kids.items.index(old)] = new
         self.touch(cls)
+        self._grow(cls, 0, new_text)
         return f"{cls.name}: atrybut {old_name} zmieniony na {new_text.strip()}"
 
     def remove_member(self, cls_name: str, name: str) -> str:
@@ -519,10 +530,12 @@ class Editor:
         lines = self.p.member_lines(cls)
         texts = [x["text"] for x in lines["attributes"]] + [x["text"] for x in lines["operations"]] + lines["literals"]
         n = len(texts)
-        st = 15 if self.p.stereotype_names(cls.obj) else 0
+        sts = self.p.stereotype_names(cls.obj)
+        st = 15 * len(sts)
         sep = 6 if lines["attributes"] and lines["operations"] else 0
         h = 30 + st + 15 * n + sep
-        w = max([_text_width(t) for t in texts] + [_text_width(cls.name or "") + 20, 97])
+        w = max([_text_width(t) for t in texts] + [_text_width(cls.name or "") + 20, 97]
+                + [_text_width("«" + s + "»") for s in sts])
         return int(w), int(max(h, 40))
 
     def move_class(self, cls_name: str, x: int, y: int, diagram: Optional[str] = None) -> str:
@@ -548,15 +561,9 @@ class Editor:
         index = {s.id: i for i, s in enumerate(shapes)}
         boxes = [tuple(self.p.geometry(s)) for s in shapes]
         edges = []
-        for s in self.p.shapes_on(d.id):
-            if s.model_type == "Class" or s.parent is not None:
-                continue
-            f, t = s.obj.get("_fromShape"), s.obj.get("_toShape")
-            if not (isinstance(f, Raw) and isinstance(t, Raw)):
-                continue
-            a, b = f.text.strip("<>").split(":")[-1], t.text.strip("<>").split(":")[-1]
-            if a in index and b in index and a != b and (index[a], index[b]) not in edges and (index[b], index[a]) not in edges:
-                edges.append((index[a], index[b]))
+        for _s, fa, fb in self._connector_rows(d.id):
+            if fa in index and fb in index and fa != fb and (index[fa], index[fb]) not in edges and (index[fb], index[fa]) not in edges:
+                edges.append((index[fa], index[fb]))
         movable = None
         if classes:
             names = {self.p.find_class(c).id for c in classes}
@@ -588,15 +595,9 @@ class Editor:
         index = {s.id: i for i, s in enumerate(shapes)}
         boxes = [tuple(self.p.geometry(s)) for s in shapes]
         conns = []
-        for s in self.p.shapes_on(d.id):
-            if s.model_type == "Class" or s.parent is not None:
-                continue
-            f, t = s.obj.get("_fromShape"), s.obj.get("_toShape")
-            if not (isinstance(f, Raw) and isinstance(t, Raw)):
-                continue
-            a, b = f.text.strip("<>").split(":")[-1], t.text.strip("<>").split(":")[-1]
-            if a in index and b in index and a != b:
-                conns.append((s, index[a], index[b]))
+        for s, fa, fb in self._connector_rows(d.id):
+            if fa in index and fb in index and fa != fb:
+                conns.append((s, index[fa], index[fb]))
         if not conns:
             return f"Diagram {d.name}: brak linii do poprowadzenia."
         routes = L.route_edges(boxes, [(i, j) for _, i, j in conns])
@@ -604,7 +605,7 @@ class Editor:
         for (s, i, j), rt in zip(conns, routes):
             if rt.get("straight"):
                 straight += 1
-                self._reroute(d.id, shapes[i].id)
+                self._reset_connector(s)
                 continue
             self._write_route(s, boxes[i], boxes[j], rt)
         bends = sum(max(0, len(rt["points"]) - 2) for rt in routes if not rt.get("straight"))
@@ -622,6 +623,7 @@ class Editor:
                      ("height", max(ys) - min(ys) + 100)):
             o.set(k, Raw(str(v)))
         o.set("connectorStyle", Raw("0"))
+        _clear_end_labels(o)
         seg = max(zip(rel, rel[1:]), key=lambda ab: abs(ab[0][0] - ab[1][0]) + abs(ab[0][1] - ab[1][1]))
         mid = ((seg[0][0] + seg[1][0]) // 2, (seg[0][1] + seg[1][1]) // 2)
         r_model = self.p.me.get(s.model) if s.model else None
@@ -666,6 +668,32 @@ class Editor:
     def _class_shapes(self, diagram: str) -> List[Row]:
         return [r for r in self.p.shapes_on(diagram) if r.model_type == "Class" and r.parent is None]
 
+    def _connector_rows(self, diagram: str) -> List[Tuple[Row, str, str]]:
+        """All connectors on a diagram as ``(shape_row, from_shape_id, to_shape_id)``."""
+        out: List[Tuple[Row, str, str]] = []
+        for s in self.p.shapes_on(diagram):
+            if s.model_type == "Class" or s.parent is not None:
+                continue
+            f, t = s.obj.get("_fromShape"), s.obj.get("_toShape")
+            if not (isinstance(f, Raw) and isinstance(t, Raw)):
+                continue
+            out.append((s, ref_id(f.text), ref_id(t.text)))
+        return out
+
+    def _add_class_shape(self, d: Row, cls: Row, x: int, y: int, w: int, h: int,
+                         vid: Optional[str] = None) -> Row:
+        """Create the Class shape of ``cls`` on ``d`` at (x, y) with size (w, h) and wire it into the diagram."""
+        vid = vid or self.new_id()
+        sh = self._template_class_shape(d.id)
+        sh.id = vid
+        sh.name, sh.name_raw = cls.name, None
+        sh.set("metaModelElement", ref(cls.id))
+        self.add_de(sh, "Class", d.id, cls.id)
+        self._set_geom(self.p.de[vid], x=x, y=y, w=w, h=h)
+        self._set_caption_height(self.p.de[vid], 15 + 15 * len(self.p.stereotype_names(cls.obj)))
+        self.append_to_diagram(d.id, vid)
+        return self.p.de[vid]
+
     def _default_class_diagram(self) -> Row:
         """The only class diagram, or the main one (most class shapes) when there are fragment diagrams too."""
         ds = self.p.class_diagrams()
@@ -682,11 +710,6 @@ class Editor:
         return top[0]
 
     def _template_class_shape(self, diagram: str) -> Obj:
-        for r in self._class_shapes(diagram):
-            return parse(dump(r.obj))
-        for d in self.p.class_diagrams():            # an empty diagram: borrow the style of any other class diagram
-            for r in self._class_shapes(d.id):
-                return parse(dump(r.obj))
         return parse(_CLASS_SHAPE_TEMPLATE)
 
     def _free_spot(self, diagram: str, w: int, h: int, near: Optional[Row] = None) -> Tuple[int, int]:
@@ -734,15 +757,30 @@ class Editor:
             refs.append(ref(self._stereotype(n, "Class")))
         return refs
 
-    def set_stereotype(self, cls_name: str, stereotypes=None) -> str:
+    def set_stereotype(self, cls_name: str, stereotypes=None, append: bool = False) -> str:
         """Set the user stereotypes of a class (e.g. «Singleton»). The structural ones (Interface, enumeration)
-        are kept. ``None`` or an empty list removes the user stereotypes. Shapes on every diagram are resized."""
+        are kept. ``None`` or an empty list removes the user stereotypes. With ``append=True`` existing user
+        stereotypes are kept and the given ones are added (no duplicates). Shapes on every diagram are resized."""
         cls = self.p.find_class(cls_name)
         names = _as_list(stereotypes)
         before = len(self.p.stereotype_names(cls.obj))
-        keep = [r for r in cls.obj.refs("stereotypes")
-                if (self.p.me[r.split(":")[-1]].name or "").lower() in STRUCTURAL_STEREOTYPES]
-        new = [ref(r) for r in keep] + [ref(self._stereotype(n, "Class")) for n in names]
+        kept_refs: List[str] = []
+        have: set = set()
+        for r in cls.obj.refs("stereotypes"):
+            row = self.p.me.get(ref_id(r))
+            if row is None:
+                continue
+            low = (row.name or "").lower()
+            if low in STRUCTURAL_STEREOTYPES or append:
+                kept_refs.append(r)
+                have.add(low)
+        new = [ref(r) for r in kept_refs]
+        for n in names:
+            low = n.lower()
+            if low in have:
+                continue
+            new.append(ref(self._stereotype(n, "Class")))
+            have.add(low)
         if new:
             if cls.obj.has("stereotypes"):
                 cls.obj.set("stereotypes", Lst(new))
@@ -752,17 +790,24 @@ class Editor:
             cls.obj.remove("stereotypes")
         self.touch(cls)
         delta = len(new) - before
+        all_names = self.p.stereotype_names(cls.obj)
         for d in self.p.class_diagrams():
             sh = self.p.shape_of(cls.id, d.id)
             if sh:
                 x, y, w, h = self.p.geometry(sh)
-                w2 = max([w] + [_text_width("«" + n + "»") for n in names])
+                w2 = max([w] + [_text_width("«" + n + "»") for n in all_names])
                 self._set_geom(sh, w=w2, h=max(40, h + 15 * delta))
                 self._set_caption_height(sh, 15 + 15 * len(new))
                 if delta < 0:
                     self._reroute(d.id, sh.id)
         shown = ", ".join("«" + n + "»" for n in names)
-        return f"{cls.name}: stereotyp {shown}" if names else f"{cls.name}: usunięto stereotypy"
+        if names:
+            return f"{cls.name}: stereotyp {shown}"
+        return f"{cls.name}: usunięto stereotypy" if not append else f"{cls.name}: stereotypy bez zmian"
+
+    def add_stereotype(self, cls_name: str, stereotype) -> str:
+        """Add stereotype(s) to a class without removing the ones it already has."""
+        return self.set_stereotype(cls_name, stereotype, append=True)
 
     def add_class(self, name: str, kind: str = "class", attributes: Optional[List[str]] = None,
                   operations: Optional[List[str]] = None, literals: Optional[List[str]] = None,
@@ -811,16 +856,8 @@ class Editor:
         w = max([w] + [_text_width("«" + n + "»") for n in _as_list(stereotypes)])
         if x is None or y is None:
             x, y = self._free_spot(d.id, w, h, near_shape)
-        sh = self._template_class_shape(d.id)
-        sh.id = vid
-        sh.name, sh.name_raw = name, None
-        sh.set("metaModelElement", ref(cid))
-        self.add_de(sh, "Class", d.id, cid)
-        self._set_geom(self.p.de[vid], x=x, y=y, w=w, h=h)
-        # header = name (15 px) + one line per stereotype; a too-short caption hides the class name in VP
-        self._set_caption_height(self.p.de[vid], 15 + 15 * len(srefs))
-        self.append_to_diagram(d.id, vid)
-        warn = self._overlap_warning(d.id, vid)
+        sh = self._add_class_shape(d, row, x, y, w, h, vid=vid)
+        warn = self._overlap_warning(d.id, sh.id)
         k = {"abstract": "abstract class", "enum": "enumeration"}.get(kind, kind)
         return f"Dodano {k} {name} na diagramie {d.name} w ({x}, {y}), rozmiar {w}x{h}, składowych: {len(kids)}" + warn
 
@@ -854,9 +891,12 @@ class Editor:
         return f"Dodano pusty diagram klas {name!r}."
 
     def add_to_diagram(self, diagram: str, classes: List[str], relationships: bool = True,
-                       positions: Optional[Dict[str, List[int]]] = None, columns: Optional[int] = None) -> str:
+                       positions: Optional[Dict[str, List[int]]] = None, columns: Optional[int] = None,
+                       route: bool = True) -> str:
         """Draw EXISTING classes on a class diagram (a second view of the same model element) and, when
-        ``relationships`` is true, every relationship of the model whose two ends are drawn there."""
+        ``relationships`` is true, every relationship of the model whose two ends are drawn there.
+        With ``route=True`` the connectors created by this call are routed orthogonally; existing
+        connectors on the diagram are left untouched."""
         d = self.p.find_diagram(diagram, "ClassDiagram")
         positions = positions or {}
         rows = [self.p.find_class(c) for c in classes]
@@ -878,20 +918,16 @@ class Editor:
                 cx += w + gap_x
                 rowh = max(rowh, h)
                 col += 1
-            vid = self.new_id()
-            sh = self._template_class_shape(d.id)
-            sh.id = vid
-            sh.name, sh.name_raw = cls.name, None
-            sh.set("metaModelElement", ref(cls.id))
-            self.add_de(sh, "Class", d.id, cls.id)
-            self._set_geom(self.p.de[vid], x=x, y=y, w=w, h=h)
-            self._set_caption_height(self.p.de[vid], 15 + 15 * len(self.p.stereotype_names(cls.obj)))
-            self.append_to_diagram(d.id, vid)
-            self.link_view(cls, d.id, vid)
+            sh = self._add_class_shape(d, cls, x, y, w, h)
+            self.link_view(cls, d.id, sh.id)
             added.append(cls.name)
         nrel = 0
         if relationships:
+            before = {s.id for s, _a, _b in self._connector_rows(d.id)}
             nrel = self._draw_relationships(d)
+            if route and nrel:
+                created = [s for s, _a, _b in self._connector_rows(d.id) if s.id not in before]
+                self._route_connector_rows(d, created)
         return (f"Diagram {d.name}: dodano klasy {', '.join(added) or '(żadnej nowej)'}"
                 + (f"; relacje na diagramie: {nrel}" if relationships else ""))
 
@@ -901,12 +937,10 @@ class Editor:
         have = {s.model for s in self.p.shapes_on(d.id) if s.model}
         n = 0
         for r in list(self.p.me.values()):
-            if r.id in have or r.model_type not in ("Generalization", "Realization", "Usage", "Association") or not r.parent:
+            if (r.id in have or not r.parent or r.parent not in self.p.me
+                    or r.model_type not in ("Generalization", "Realization", "Usage", "Dependency", "Association")):
                 continue
-            root = self.p.me[r.parent].parent
-            if not root:
-                continue
-            path = f"{root}:{r.parent}:{r.id}"
+            path = f"{self.model_path(r.parent)}:{r.id}"
             o = r.obj
             if r.model_type == "Association":
                 a, b = o.get("from"), o.get("to")
@@ -928,13 +962,42 @@ class Editor:
                     continue
                 sa, sb = self.p.shape_of(ia, d.id), self.p.shape_of(ib, d.id)
                 vid = self.new_id()
-                self.add_de(parse(_simple_connector(vid, r.model_type, path, d.id, sa.id, sb.id, self._cgeom(sa, sb),
-                                                    (_cap_w(self.p.stereotype_names(o)[0]), 15) if o.has("stereotypes") else (20, 0))),
+                sts = self.p.stereotype_names(o)
+                cap = (_cap_w(sts[0]), 15) if sts else (20, 0)
+                self.add_de(parse(_simple_connector(vid, r.model_type, path, d.id, sa.id, sb.id,
+                                                    self._cgeom(sa, sb), cap)),
                             r.model_type, d.id, r.id)
             self.append_to_diagram(d.id, vid)
             self.link_view(r, d.id, vid)
             n += 1
         return n
+
+    def _route_connector_rows(self, d: Row, rows: List[Row]) -> int:
+        """Route only the given connector shapes orthogonally, leaving other connectors on the diagram untouched."""
+        from . import layout as L
+        shapes = self._class_shapes(d.id)
+        index = {s.id: i for i, s in enumerate(shapes)}
+        boxes = [tuple(self.p.geometry(s)) for s in shapes]
+        conns = []
+        for s in rows:
+            if s.model_type == "Class" or s.parent is not None:
+                continue
+            f, t = s.obj.get("_fromShape"), s.obj.get("_toShape")
+            if not (isinstance(f, Raw) and isinstance(t, Raw)):
+                continue
+            a, b = ref_id(f.text), ref_id(t.text)
+            if a in index and b in index and a != b:
+                conns.append((s, index[a], index[b]))
+        if not conns:
+            return 0
+        routes = L.route_edges(boxes, [(i, j) for _, i, j in conns])
+        routed = 0
+        for (s, i, j), rt in zip(conns, routes):
+            if rt.get("straight"):
+                continue
+            self._write_route(s, boxes[i], boxes[j], rt)
+            routed += 1
+        return routed
 
     # ------------------------------------------------------------ relationships
     def _rel_container(self, kind: str) -> str:
@@ -957,7 +1020,7 @@ class Editor:
         return f"{root_id}:{cid}"
 
     def _contain(self, cpath: str, rid: str):
-        cid = cpath.split(":")[-1]
+        cid = ref_id(cpath)
         c = self.p.me[cid]
         _append_ref(c.obj, "Child", f"{cpath}:{rid}")
         self.touch(c)
@@ -973,14 +1036,21 @@ class Editor:
                          stereotype: Optional[str] = None, diagram: Optional[str] = None) -> str:
         """kind: generalization (source=subclass, target=superclass), realization (source=class, target=interface),
         dependency (source uses target), association, directed (arrow at target), aggregation / composition
-        (source = whole, diamond at source)."""
+        (source = whole, diamond at source). The model relationship is always created; the diagram connector is
+        skipped when either endpoint is not drawn on ``diagram``."""
         kind = kind.lower().strip()
         a, b = self.p.find_class(source), self.p.find_class(target)
-        d = self.p.find_diagram(diagram, "ClassDiagram") if diagram else self._default_class_diagram()
-        sa, sb = self.p.shape_of(a.id, d.id), self.p.shape_of(b.id, d.id)
-        if not (sa and sb):
-            raise VppError(f"Obie klasy muszą być narysowane na diagramie {d.name}.")
-        rid, vid = self.new_id(), self.new_id()
+        if diagram:
+            d = self.p.find_diagram(diagram, "ClassDiagram")
+        else:
+            try:
+                d = self._default_class_diagram()
+            except VppError:
+                d = None
+        sa = self.p.shape_of(a.id, d.id) if d else None
+        sb = self.p.shape_of(b.id, d.id) if d else None
+        draw = bool(sa and sb)
+        rid = self.new_id()
         if kind in ("generalization", "realization", "dependency", "usage"):
             mtype = {"generalization": "Generalization", "realization": "Realization"}.get(kind, "Usage")
             # VP stores general/interface/supplier... as: Generalization from=general to=specific,
@@ -989,20 +1059,26 @@ class Editor:
             ent: List[Tuple[str, object]] = []
             if stereotype:
                 ent.append(("stereotypes", Lst([ref(self._stereotype(stereotype, mtype))])))
+            vid = self.new_id() if draw else None
             t = self.ts()
-            ent += [("_modelEditable", Raw("T")), ("toModel", ref(to.id)), ("_masterViewId", Raw(f'"{vid}"')),
-                    ("pmAuthor", string(self.author)), ("lastModifiedTime", Raw(str(t))), ("pmCreateDateTime", Raw(f'"{t}"')),
-                    ("_modelViews", Lst([self.model_view(d.id, vid)])), ("fromModel", ref(frm.id)), ("pmLastModified", Raw(f'"{t}"'))]
+            ent += [("_modelEditable", Raw("T")), ("toModel", ref(to.id))]
+            if draw:
+                ent.append(("_masterViewId", Raw(f'"{vid}"')))
+            ent += [("pmAuthor", string(self.author)), ("lastModifiedTime", Raw(str(t))), ("pmCreateDateTime", Raw(f'"{t}"'))]
+            if draw:
+                ent.append(("_modelViews", Lst([self.model_view(d.id, vid)])))
+            ent += [("fromModel", ref(frm.id)), ("pmLastModified", Raw(f'"{t}"'))]
             cpath = self._rel_container(mtype)
-            self.add_me(Obj(rid, None, mtype, ent, "NULL"), mtype, cpath.split(":")[-1], None)
+            self.add_me(Obj(rid, None, mtype, ent, "NULL"), mtype, ref_id(cpath), None)
             self._contain(cpath, rid)
             path = f"{cpath}:{rid}"
             self._backref(frm.id, "FromSimpleRelationships", path)
             self._backref(to.id, "ToSimpleRelationships", path)
-            fs, ts_ = self.p.shape_of(frm.id, d.id), self.p.shape_of(to.id, d.id)
-            self.add_de(parse(_simple_connector(vid, mtype, path, d.id, fs.id, ts_.id, self._cgeom(fs, ts_),
-                                                (_cap_w(stereotype), 15) if stereotype else (20, 0))), mtype, d.id, rid)
-            self.append_to_diagram(d.id, vid)
+            if draw:
+                fs, ts_ = self.p.shape_of(frm.id, d.id), self.p.shape_of(to.id, d.id)
+                self.add_de(parse(_simple_connector(vid, mtype, path, d.id, fs.id, ts_.id, self._cgeom(fs, ts_),
+                                                    (_cap_w(stereotype), 15) if stereotype else (20, 0))), mtype, d.id, rid)
+                self.append_to_diagram(d.id, vid)
             txt = {"Generalization": f"{a.name} --|> {b.name}", "Realization": f"{a.name} ..|> {b.name}"}.get(
                 mtype, f"{a.name} ..> {b.name}" + (f" «{stereotype}»" if stereotype else ""))
             return "Dodano relację " + txt
@@ -1012,18 +1088,24 @@ class Editor:
         nav_from = "2" if kind.startswith("directed") else None
         e1 = self._end("from", a.id, source_multiplicity, source_role, agg, nav_from)
         e2 = self._end("to", b.id, target_multiplicity, target_role, None, None)
+        vid = self.new_id() if draw else None
         t = self.ts()
-        ent = [("_modelEditable", Raw("T")), ("_masterViewId", Raw(f'"{vid}"')), ("pmAuthor", string(self.author)),
-               ("lastModifiedTime", Raw(str(t))), ("pmCreateDateTime", Raw(f'"{t}"')),
-               ("_modelViews", Lst([self.model_view(d.id, vid)])), ("from", e1), ("to", e2), ("pmLastModified", Raw(f'"{t}"'))]
+        ent = [("_modelEditable", Raw("T"))]
+        if draw:
+            ent.append(("_masterViewId", Raw(f'"{vid}"')))
+        ent += [("pmAuthor", string(self.author)), ("lastModifiedTime", Raw(str(t))), ("pmCreateDateTime", Raw(f'"{t}"'))]
+        if draw:
+            ent.append(("_modelViews", Lst([self.model_view(d.id, vid)])))
+        ent += [("from", e1), ("to", e2), ("pmLastModified", Raw(f'"{t}"'))]
         cpath = self._rel_container("Association")
-        self.add_me(Obj(rid, None, "Association", ent, "NULL"), "Association", cpath.split(":")[-1], None)
+        self.add_me(Obj(rid, None, "Association", ent, "NULL"), "Association", ref_id(cpath), None)
         self._contain(cpath, rid)
         path = f"{cpath}:{rid}"
         self._backref(a.id, "FromEndRelationships", f"{path}${e1.id}")
         self._backref(b.id, "ToEndRelationships", f"{path}${e2.id}")
-        self.add_de(parse(_assoc_connector(vid, path, d.id, sa.id, sb.id, self._cgeom(sa, sb))), "Association", d.id, rid)
-        self.append_to_diagram(d.id, vid)
+        if draw:
+            self.add_de(parse(_assoc_connector(vid, path, d.id, sa.id, sb.id, self._cgeom(sa, sb))), "Association", d.id, rid)
+            self.append_to_diagram(d.id, vid)
         sym = {"composition": "*--", "aggregation": "o--"}.get(kind, "-->" if nav_from else "--")
         la = " ".join(v for v in (source_multiplicity, source_role) if v)
         lb = " ".join(v for v in (target_multiplicity, target_role) if v)
@@ -1051,14 +1133,13 @@ class Editor:
         if not r or r.model_type not in ("Association", "Generalization", "Realization", "Usage", "Dependency"):
             raise VppError(f"Nie ma relacji o id {rel_id}. Id znajdziesz w list_relationships.")
         # container + back-refs + connectors
-        cpath_tail = r.parent
         for c in self.p.me.values():
             changed = False
             for key in ("Child", "FromSimpleRelationships", "ToSimpleRelationships", "FromEndRelationships", "ToEndRelationships"):
                 v = c.obj.get(key)
                 if isinstance(v, Lst):
                     keep = [it for it in v.items if not (isinstance(it, Raw) and it.text.startswith("<") and
-                                                         rel_id in it.text.strip("<>").split("$")[0].split(":"))]
+                                                         ref_id(it.text) == rel_id)]
                     if len(keep) != len(v.items):
                         changed = True
                         if keep:
@@ -1070,7 +1151,8 @@ class Editor:
         for sh in [x for x in self.p.de.values() if x.model == rel_id]:
             d = self.p.dg[sh.diagram]
             v = d.obj.get("Child")
-            v.items = [it for it in v.items if not (isinstance(it, Raw) and it.text == f"<{sh.diagram}:{sh.id}>")]
+            if isinstance(v, Lst):
+                v.items = [it for it in v.items if not (isinstance(it, Raw) and it.text == f"<{sh.diagram}:{sh.id}>")]
             self.dirty_dg.add(d.id)
             self.p.conn.execute("delete from DIAGRAM_ELEMENT where ID=?", (sh.id,))
             del self.p.de[sh.id]
@@ -1084,21 +1166,33 @@ class Editor:
     def _cgeom(self, fs: Row, ts_: Row) -> dict:
         return _connector_geometry(self.p.geometry(fs), self.p.geometry(ts_))
 
+    def _reset_connector(self, r: Row):
+        """Put one connector back to a straight border-to-border line, clearing orthogonal routing state."""
+        f, t = r.obj.get("_fromShape"), r.obj.get("_toShape")
+        if not (isinstance(f, Raw) and isinstance(t, Raw)):
+            return
+        fid, tid = ref_id(f.text), ref_id(t.text)
+        if fid not in self.p.de or tid not in self.p.de:
+            return
+        g = _connector_geometry(self.p.geometry(self.p.de[fid]), self.p.geometry(self.p.de[tid]))
+        o = r.obj
+        o.set("_points", Raw(f'"{g["points"]}"'))
+        for k, v in (("x", g["x"]), ("y", g["y"]), ("width", g["w"]), ("height", g["h"])):
+            o.set(k, Raw(str(v)))
+        o.remove("connectorStyle")
+        _clear_end_labels(o)
+        _set_caption(o, g["mid"], _first_point(g["points"]))
+        self.dirty_de.add(r.id)
+
     def _reroute(self, diagram: str, shape_id: str):
         for r in self.p.shapes_on(diagram):
             f, t = r.obj.get("_fromShape"), r.obj.get("_toShape")
             if not (isinstance(f, Raw) and isinstance(t, Raw)):
                 continue
-            fid, tid = f.text.strip("<>").split(":")[-1], t.text.strip("<>").split(":")[-1]
+            fid, tid = ref_id(f.text), ref_id(t.text)
             if shape_id not in (fid, tid) or fid not in self.p.de or tid not in self.p.de:
                 continue
-            g = _connector_geometry(self.p.geometry(self.p.de[fid]), self.p.geometry(self.p.de[tid]))
-            o = r.obj
-            o.set("_points", Raw(f'"{g["points"]}"'))
-            for k, v in (("x", g["x"]), ("y", g["y"]), ("width", g["w"]), ("height", g["h"])):
-                o.set(k, Raw(str(v)))
-            _set_caption(o, g["mid"], _first_point(g["points"]))
-            self.dirty_de.add(r.id)
+            self._reset_connector(r)
 
 
 # ------------------------------------------------------------------ helpers
@@ -1112,6 +1206,18 @@ def _append_ref(o: Obj, key: str, target: str):
 
 def _text_width(t: Optional[str]) -> int:
     return int(len(t or "") * 6.1 + 24)
+
+
+_END_LABEL_KEYS = (
+    "hasMultiplicityAShape", "hasMultiplicityBShape", "hasRoleAShape", "hasRoleBShape",
+    "multiplicityARectangle", "multiplicityBRectangle", "roleARectangle", "roleBRectangle",
+)
+
+
+def _clear_end_labels(o: Obj):
+    for k in _END_LABEL_KEYS:
+        if o.has(k):
+            o.remove(k)
 
 
 def _border_point(g, tx, ty):
@@ -1268,4 +1374,4 @@ _CLASS_SHAPE_TEMPLATE = """XXXXXXXXXXXXXXXX:"X":Class {
 \t\t);,
 \t\t@hasStroke=T;
 \t);
-}"""
+}""".replace(",\n", ", \n")

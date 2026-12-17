@@ -118,6 +118,20 @@ def _json(x: Any) -> str:
     return json.dumps(x, ensure_ascii=False, indent=1)
 
 
+def _rel_classes(rel: Dict[str, Any]) -> set:
+    """Class names at the structured endpoints of a Project.relationships() entry."""
+    k = rel.get("kind")
+    if k == "generalization":
+        return {rel.get("subclass"), rel.get("superclass")}
+    if k == "realization":
+        return {rel.get("class"), rel.get("interface")}
+    if k == "dependency":
+        return {rel.get("from"), rel.get("to")}
+    if k in ("association", "directed association", "aggregation", "composition", "association (use case)"):
+        return {(rel.get("from") or {}).get("class"), (rel.get("to") or {}).get("class")}
+    return set()
+
+
 # ------------------------------------------------------------------ read tools
 @mcp.tool()
 def vpp_project_info(path: str) -> str:
@@ -168,7 +182,7 @@ def vpp_get_class(path: str, name: str) -> str:
         try:
             r = p.find_class(name)
             m = p.member_lines(r)
-            rels = [x["text"] for x in p.relationships() if r.name in x["text"].replace('"', " ").split()]
+            rels = [x["text"] for x in p.relationships() if r.name in _rel_classes(x)]
             shapes = []
             for d in p.class_diagrams():
                 sh = p.shape_of(r.id, d.id)
@@ -194,7 +208,7 @@ def vpp_list_relationships(path: str, class_name: Optional[str] = None) -> str:
             rels = [x for x in p.relationships() if x["kind"] != "association (use case)"]
             if class_name:
                 n = p.find_class(class_name).name
-                rels = [x for x in rels if n in x["text"].replace('"', " ").split()]
+                rels = [x for x in rels if n in _rel_classes(x)]
             return _json([{"id": x["id"], "kind": x["kind"], "text": x["text"]} for x in rels])
         finally:
             p.close()
@@ -227,7 +241,13 @@ def vpp_export_plantuml(path: str, classes: Optional[List[str]] = None, with_mem
         try:
             if diagram:
                 d = p.find_diagram(diagram, "ClassDiagram")
-                rows = [p.me[s.model] for s in p.shapes_on(d.id) if s.model_type == "Class" and s.parent is None]
+                rows = []
+                for sh in p.shapes_on(d.id):
+                    if sh.model_type != "Class" or sh.parent is not None:
+                        continue
+                    if sh.model not in p.me:
+                        raise VppError(f"Kształt {sh.id} na diagramie {d.name!r} wskazuje nieistniejący element modelu {sh.model!r}.")
+                    rows.append(p.me[sh.model])
             else:
                 rows = [p.find_class(c) for c in classes] if classes else p.classifiers()
             names = {r.name for r in rows}
@@ -358,12 +378,14 @@ CHANGE_DOC = """Lista zmian wykonywanych po kolei, wszystkie albo żadna. Każda
    krawędzi, rozsunięte wzdłuż boków, etykiety krotności/ról obok końców linii; klasy zostają w miejscu)
 - {"op":"fit_class","class":"Koszyk"}  (dopasowuje rozmiar pudełka do treści)
 - {"op":"add_class_diagram","name":"Singleton: po zmianach"}  (nowy, pusty diagram klas, np. fragment do studium wzorca)
-   Opcjonalnie "folder":"Diagramy klas" - nazwa Modelu (folderu w Model Explorer), w którym ma leżeć diagram; brakujący folder
-   powstaje na najwyższym poziomie, "Rodzic/Dziecko" wskazuje folder zagnieżdżony (bez "folder" diagram leży na najwyższym poziomie).
+   Opcjonalnie "like":"DiagramGlowny" - skopiuj opcje wskazanego diagramu klas; "folder":"Diagramy klas" - nazwa Modelu
+   (folderu w Model Explorer), w którym ma leżeć diagram; brakujący folder powstaje na najwyższym poziomie,
+   "Rodzic/Dziecko" wskazuje folder zagnieżdżony (bez "folder" diagram leży na najwyższym poziomie).
 - {"op":"add_to_diagram","diagram":"Singleton: po zmianach","classes":["DyspozytorDostaw","Kurier"],
-   "relationships":true,"positions":{"Kurier":[400,40]},"columns":3}
+   "relationships":true,"positions":{"Kurier":[400,40]},"columns":3,"route":true}
    (rysuje ISTNIEJĄCE klasy na tym diagramie jako drugi widok tego samego elementu modelu i, przy relationships=true,
-   wszystkie relacje modelu między narysowanymi klasami; bez positions klasy układają się w siatkę)
+   wszystkie relacje modelu między narysowanymi klasami; bez positions klasy układają się w siatkę;
+   route=true (domyślnie) prowadzi ortogonalnie tylko linie utworzone przez tę operację, istniejących nie rusza)
 Typy: int, double, boolean, void, char, long, float, byte, short, nazwy klas z projektu, dowolny tekst (String, LocalDateTime),
 generyki np. List<Danie>. Widoczność: + publiczna, - prywatna.
 Gdy projekt ma kilka diagramów klas, zmiany bez pola diagram trafiają na ten z największą liczbą klas (główny)."""
@@ -387,8 +409,15 @@ OPS = {
     "auto_route": (set(), {"diagram"}),
     "fit_class": ({"class"}, {"diagram"}),
     "add_class_diagram": ({"name"}, {"like", "folder"}),
-    "add_to_diagram": ({"diagram", "classes"}, {"relationships", "positions", "columns"}),
+    "add_to_diagram": ({"diagram", "classes"}, {"relationships", "positions", "columns", "route"}),
 }
+
+
+def _int_param(v: Any, field: str) -> int:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        raise VppError(f"pole {field} musi być liczbą całkowitą, otrzymano {v!r}.")
 
 
 def _apply(ed: Editor, ch: Dict[str, Any]) -> str:
@@ -427,17 +456,19 @@ def _apply(ed: Editor, ch: Dict[str, Any]) -> str:
     if op == "remove_relationship":
         return ed.remove_relationship(g("id"))
     if op == "auto_layout":
-        return ed.auto_layout(g("diagram"), g("classes"), int(g("steps", 14000)), int(g("seed", 7)), bool(g("route", True)))
+        return ed.auto_layout(g("diagram"), g("classes"), _int_param(g("steps", 14000), "steps"),
+                              _int_param(g("seed", 7), "seed"), bool(g("route", True)))
     if op == "auto_route":
         return ed.auto_route(g("diagram"))
     if op == "move_class":
-        return ed.move_class(g("class"), int(g("x")), int(g("y")), g("diagram"))
+        return ed.move_class(g("class"), _int_param(g("x"), "x"), _int_param(g("y"), "y"), g("diagram"))
     if op == "fit_class":
         return ed.fit_class(g("class"), g("diagram"))
     if op == "add_class_diagram":
         return ed.add_class_diagram(g("name"), g("like"), g("folder"))
     if op == "add_to_diagram":
-        return ed.add_to_diagram(g("diagram"), g("classes"), bool(g("relationships", True)), g("positions"), g("columns"))
+        return ed.add_to_diagram(g("diagram"), g("classes"), bool(g("relationships", True)), g("positions"),
+                                 g("columns"), bool(g("route", True)))
     raise VppError(f"Nieznana operacja {op!r}.")
 
 
@@ -512,7 +543,7 @@ def vpp_delete_sequence_diagram(source_path: str, output_path: str, name: str, o
         return _err(e)
 
 
-PATTERN_DOC = "Wzorce kreacyjne jako gotowe zmiany modelu klas (wynik do NOWEGO pliku, oryginał bez zmian).\n" + "\n".join(
+PATTERN_DOC = "Wzorce projektowe (kreacyjne i strukturalne) jako gotowe zmiany modelu klas (wynik do NOWEGO pliku, oryginał bez zmian).\n" + "\n".join(
     f"- {k}: {v[2]}" for k, v in PATTERNS.items()) + """
 Wspólne parametry (params): "diagram" (na którym diagramie rysować nowe klasy; domyślnie główny), "positions" ({"Klasa":[x,y]}),
 "stereotypes" (true: role wzorca jako stereotypy klas, domyślnie true), "language" ("pl"/"en", nazwy ról),

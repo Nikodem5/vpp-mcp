@@ -17,23 +17,25 @@ Use the [issue forms](https://github.com/Nikodem5/vpp-mcp/issues/new/choose):
 2. Set up the environment (Python 3.10+):
 
    ```
-   python -m pip install -e . pytest
+   python -m pip install -e ".[dev]"
    ```
 
-3. Make your change and run the tests:
+3. Make your change and run the tests and the lint check:
 
    ```
-   python -m pytest -q
+   python -m pytest -v -rs
+   python -m flake8 --select=F821,F822,F823 vpp_mcp tests
    ```
 
-   Tests that need a real Visual Paradigm project are skipped unless you point them at one:
+   The `flake8` command and `python -m pytest -v -rs` are the same checks CI runs (undefined names; tests on Ubuntu, Windows and macOS with Python 3.10–3.13). `tests/smoke_test.py` works on any `.vpp` with a class diagram: `python tests/smoke_test.py path/to/project.vpp`. It writes an edited copy to the temp directory and prints its path.
+
+   Most tests run against a small synthetic `.vpp` generated on the fly by `tests/conftest.py`, so they need no project file. Only tests marked `sample` need a real Visual Paradigm project and are skipped cleanly unless you point them at one with `VPP_SAMPLE`:
 
    ```
-   VPP_SAMPLE=path/to/project.vpp python -m pytest -q
+   VPP_SAMPLE=path/to/project.vpp python -m pytest -v -rs
    ```
 
-   (On Windows PowerShell: `$env:VPP_SAMPLE = "path\to\project.vpp"`.) The sample is only read, never modified.
-   `tests/smoke_test.py` works on any `.vpp` with a class diagram: `python tests/smoke_test.py path/to/project.vpp`. It writes an edited copy to the temp directory and prints its path.
+   (On Windows PowerShell: `$env:VPP_SAMPLE = "path\to\project.vpp"`.) Without `VPP_SAMPLE` only the `sample`-marked tests are skipped; they live in `tests/test_patterns.py`, `tests/test_render.py`, `tests/test_render_seq.py`, `tests/test_folder.py` and `tests/test_seq_top_ref.py`. The sample is only read, never modified; test outputs go to pytest's temporary directory. The sample tests pick classes and diagrams from any real project and skip when it has none.
 
 4. Open a pull request against `main`.
 

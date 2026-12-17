@@ -24,10 +24,10 @@ Use the [issue forms](https://github.com/Nikodem5/vpp-mcp/issues/new/choose):
 
    ```
    python -m pytest -v -rs
-   python -m flake8 --select=F821,F822,F823 vpp_mcp tests
+   python -m flake8 --select=F401,F821,F822,F823,F841 vpp_mcp tests
    ```
 
-   The `flake8` command and `python -m pytest -v -rs` are the same checks CI runs (undefined names; tests on Ubuntu, Windows and macOS with Python 3.10–3.13). `tests/smoke_test.py` works on any `.vpp` with a class diagram: `python tests/smoke_test.py path/to/project.vpp`. It writes an edited copy to the temp directory and prints its path.
+   The `flake8` command and `python -m pytest -v -rs` are the same checks CI runs (undefined names, unused imports and unused variables; tests on Ubuntu, Windows and macOS with Python 3.10–3.13). `tests/smoke_test.py` works on any `.vpp` with a class diagram: `python tests/smoke_test.py path/to/project.vpp`. It writes an edited copy to the temp directory and prints its path.
 
    Most tests run against a small synthetic `.vpp` generated on the fly by `tests/conftest.py`, so they need no project file. Only tests marked `sample` need a real Visual Paradigm project and are skipped cleanly unless you point them at one with `VPP_SAMPLE`:
 

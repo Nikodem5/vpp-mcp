@@ -21,6 +21,7 @@ Example prompts for Claude:
 - "Show me which classes and relationships are in `C:\...\project.vpp`."
 - "Apply the Singleton pattern to the `DyspozytorDostaw` class and save it as `project-singleton.vpp`."
 - "Add a Builder for `Zamowienie` and create a 'fragment after changes' diagram."
+- "Apply the Adapter pattern to `BramkaPlatnosci` and `StaraBramka` and save it as `project-adapter.vpp`."
 - "Draw a sequence diagram for the *Place order* use case based on the methods in the class diagram."
 - "Export the `Zamowienie`, `Platnosc` and `BramkaPlatnosci` classes to PlantUML, I need a snippet for my report."
 
@@ -32,7 +33,7 @@ Example prompts for Claude:
 | `vpp_get_sequence_diagram` | Participants, messages numbered as in VP (1, 1.1, ...), loop/alt/opt fragments with guards. |
 | `vpp_export_plantuml` | A fragment of the class diagram as PlantUML. |
 | `vpp_edit_class_model` | A batch of changes to the class model and class diagram: new classes, interfaces, enumerations and abstract classes (with a shape on the diagram), attributes and operations (also `static`, `abstract`, `List<...>`), changing and removing members, enumeration literals, **stereotypes** (`set_stereotype`, e.g. «Singleton»), relationships of every kind, removing relationships, moving and fitting class boxes, **automatic class layout** (`auto_layout`: classes do not overlap, lines do not run through other classes or cross each other; only selected classes can be moved), **orthogonal line routing** (`auto_route`, called by default after `auto_layout`: polylines with bends, spread-out line ends, multiplicity and role labels next to the ends), **new class diagrams** (`add_class_diagram`, optionally in a Model folder via `folder`) and **placing existing classes with their relationships on a chosen diagram** (`add_to_diagram`). Unknown fields and operations fail with an error instead of being silently ignored. |
-| `vpp_list_patterns`, `vpp_apply_pattern` | **Creational patterns:** Singleton, Builder, Factory Method, Abstract Factory, Prototype. A pattern is applied to existing classes: it adds roles (classes, interfaces, stereotypes), members and relationships, and optionally draws a "fragment after changes" diagram. The result is a description of the pattern roles and a list of changes. |
+| `vpp_list_patterns`, `vpp_apply_pattern` | **Creational and structural patterns:** Singleton, Builder, Factory Method, Abstract Factory, Prototype; Adapter, Facade, Decorator, Composite. A pattern is applied to existing classes: it adds roles (classes, interfaces, stereotypes), members and relationships, and optionally draws a "fragment after changes" diagram. The result is a description of the pattern roles and a list of changes. |
 | `vpp_add_sequence_diagrams` | Whole sequence diagrams from a description: actors, objects (including objects created mid-sequence and static calls), call, self, create, return, found, signal, loop/opt/alt fragments, `ref`. Messages are bound to operations from the class diagram. An optional `folder` per diagram puts it into a Model folder of the Model Explorer (created when missing; `Parent/Child` for nested). |
 | `vpp_delete_sequence_diagram` | Deletes a sequence diagram, e.g. to regenerate it from scratch. |
 | `vpp_render_diagram` | **PNG preview of a class diagram** drawn from the geometry stored in the file (classes with members, stereotypes, lines, diamonds, multiplicities, roles). It is not VP's renderer, but it uses the same positions, so you can judge the layout without opening the application. Needs Pillow (installed with the server). |
@@ -48,7 +49,7 @@ A `.vpp` file is a SQLite database. Visual Paradigm stores every model and diagr
 - **Structural verifier** (`verify.py`): SQLite integrity check, every definition parses and is in canonical form, ID uniqueness, all references resolve, model-view links are consistent, the root element and diagram lists in `PROJECT_INFO`. These are the invariants that every file saved by VP satisfies, so a violation means an edit broke something.
 - **Automatic layout** (`layout.py`): VP draws a relationship as a straight line between the centres of two shapes, so a layout is scored on exactly that. A seeded simulated-annealing search (several restarts, positions snapped to a 10 px grid) minimizes a cost made of overlapping boxes, lines running through other classes, crossing lines, distance between related classes, and the overall size and aspect ratio. A subset of classes can be marked movable so new classes fit into an existing layout.
 - **Orthogonal routing** (`layout.py`): an A* search on a 10 px grid routes each relationship around the class boxes. Shorter edges are routed first, bends, crossings and overlaps with earlier routes are penalised, anchor points are spread along the box sides, and line ends are perpendicular to the border. An edge with no route falls back to a straight line.
-- **Creational patterns** (`patterns.py`): each pattern is a composition of the same edit operations that `vpp_edit_class_model` exposes (add class, add member, add/change operation, add relationship, set stereotype, fit class, add a fragment diagram), so it goes through the same verified pipeline.
+- **Creational and structural patterns** (`patterns.py`): each pattern is a composition of the same edit operations that `vpp_edit_class_model` exposes (add class, add member, add/change operation, add relationship, set stereotype, fit class, add a fragment diagram), so it goes through the same verified pipeline.
 - **PNG previews** (`render.py`, `render_seq.py`): class and sequence diagrams drawn with Pillow from the geometry stored in the file.
 
 ```mermaid
@@ -228,7 +229,7 @@ Then restart the Claude app.
 1. Save the project in VP, preferably close it.
 2. Ask Claude for a change and give the full path to the `.vpp` file. Claude saves the result under a new name, e.g. `project-v2.vpp`.
 3. Open the new file in VP, check it and save it right away (Ctrl+S).
-4. Tidy up relationship lines and, if needed, message labels. After `auto_layout`, connectors are routed orthogonally (unless `route=false`); connectors added by `add_relationship` or `add_to_diagram` are straight edge-to-edge lines, and the layout is approximate.
+4. Tidy up relationship lines and, if needed, message labels. After `auto_layout`, connectors are routed orthogonally (unless `route=false`); `add_to_diagram` also routes the connectors it creates orthogonally by default (`route=true`) and leaves existing connectors untouched; connectors added by `add_relationship` are straight edge-to-edge lines, and the layout is approximate.
 
 Messages on sequence diagrams must point to operations that exist in the receiver's class, its superclass or an interface. Matching is by name and number of arguments. If an operation is missing, Claude adds it to the class diagram first, which keeps the class diagram and sequence diagrams consistent.
 
@@ -256,28 +257,40 @@ Messages on sequence diagrams must point to operations that exist in the receive
             "fragment_context": ["Koszyk", "PozycjaZamowienia", "Adres"]}}
 ```
 
-`fragment_folder` puts the fragment diagram into a Model folder. Placement of new classes can be set in `positions` (`{"Class": [x, y]}`), and "after" sequence diagrams are generated with `vpp_add_sequence_diagrams` and `replace_existing`. A typical flow for a patterns assignment: a "before" copy (with a diagram fragment), the pattern applied to a second copy, sequence diagrams, screenshots from VP.
+Structural patterns use these keys and aliases:
+
+| Pattern | Key / alias | Main parameters | Roles (pl / en stereotypes) |
+|---|---|---|---|
+| Adapter | `adapter` | `target`, `adaptee` (required); `adapter` (default `<target>Adapter`), `mode` (`object` default or `class`), `client` (name or list), `operations` (list or map; default: copy target methods), `target_kind` (`interface` default, `abstract class`/`abstract`, `class`), `target_operations`, `adaptee_operations` | `Cel`/`Target`, `Adaptowany`/`Adaptee`, `Adapter`, `Klient`/`Client` |
+| Facade | `facade` / `fasada` | `facade`, `subsystems` (required; name or list); `operations`, `relationship` (`dependency` default or `association`), `client` (name or list) | `Fasada`/`Facade`, `Podsystem`/`Subsystem`, `Klient`/`Client` |
+| Decorator | `decorator` / `dekorator` | `component`, `concrete_components`, `concrete_decorators` (required); `decorator` (default `<component>Decorator`), `component_kind` (`interface` default, `abstract class`/`abstract`, `class`), `component_operations` | `Komponent`/`Component`, `Konkretny komponent`/`ConcreteComponent`, `Dekorator`/`Decorator`, `Konkretny dekorator`/`ConcreteDecorator` |
+| Composite | `composite` / `kompozyt` | `component`, `leaves` (required; name or list); `composite` (default `<component>Composite`), `component_kind`, `component_operations`, `operations` (default add/remove/get child methods in the selected language) | `Komponent`/`Component`, `Liść`/`Leaf`, `Kompozyt`/`Composite` |
+
+- **Adapter** creates the adapter class (missing `target`/`adaptee` classes are created too): in `object` mode (default) it realizes or inherits `target` and has a 1..1 association to `adaptee`; in `class` mode it also inherits `adaptee` (which must be a class). `client` gets a `«use»` dependency to `target`. Without `operations`, the adapter copies the target's methods; a list can name target methods or give full UML methods, and a map `{"target method": "new method"}` renames or replaces methods.
+- **Facade** creates the facade class with `operations` and connects each subsystem by a `«use»` dependency (default) or a 1..1 association (`relationship: "association"`); missing subsystems are created and existing ones get the `Subsystem` stereotype. `client` gets a `«use»` dependency to the facade.
+- **Decorator** creates an abstract decorator class that realizes or inherits `component` and has a 1..1 aggregation to it; concrete components realize or inherit `component`, and concrete decorators generalize the decorator.
+- **Composite** creates a composite class that realizes or inherits `component` with a 1..0..* aggregation to it (`children`/`dzieci`) and child-management operations (default add/remove/get in the selected language, or your own `operations`); leaves realize or inherit `component`.
+
+All patterns accept common parameters `diagram`, `positions`, `stereotypes` (default `true`), `language` (`pl` default or `en`), `fragment_diagram`, `fragment_context` and `fragment_folder`. Placement of new classes can be set in `positions` (`{"Class": [x, y]}`), and "after" sequence diagrams are generated with `vpp_add_sequence_diagrams` and `replace_existing`. A typical flow for a patterns assignment: a "before" copy (with a diagram fragment), the pattern applied to a second copy, sequence diagrams, screenshots from VP.
 
 ## Testing
 
-CI runs `python -m pytest -q` on Ubuntu, Windows and macOS with Python 3.10 and 3.13, after checking for undefined names with `flake8 --select=F821,F822,F823 vpp_mcp tests`.
+CI runs `python -m pytest -v -rs` on Ubuntu, Windows and macOS with Python 3.10–3.13, after checking for undefined names with `python -m flake8 --select=F821,F822,F823 vpp_mcp tests`.
 
-Unit tests that need no project file run everywhere: `tests/test_notation.py`, `tests/test_refs.py`, `tests/test_route.py`, `tests/test_server_write.py`, `tests/test_seq_actor_generalization.py`, `tests/test_seq_signal.py`, the synthetic `.vpp` tests in `tests/test_folder.py`, and the model/shape test in `tests/test_seq_top_ref.py`.
-
-Tests that need a real project saved in VP are skipped unless you point them at one with `VPP_SAMPLE`: `tests/test_patterns.py`, `tests/test_render.py`, `tests/test_render_seq.py`, and the sample-marked tests in `tests/test_folder.py` and `tests/test_seq_top_ref.py`. The sample is only read; results go to pytest's temporary directory.
+Most tests run against a small synthetic `.vpp` generated on the fly by `tests/conftest.py`, so they need no project file and run everywhere. Only tests marked `sample` need a real project saved in VP; they are skipped unless you point them at one with `VPP_SAMPLE`. The `sample`-marked tests live in `tests/test_patterns.py`, `tests/test_render.py`, `tests/test_render_seq.py`, `tests/test_folder.py` and `tests/test_seq_top_ref.py`. The sample is only read; results go to pytest's temporary directory.
 
 ```
-VPP_SAMPLE=project.vpp python -m pytest tests/test_patterns.py -q
+VPP_SAMPLE=project.vpp python -m pytest -v -rs
 ```
 
-The pattern tests expect a project with the classes named in the docstring of `tests/test_patterns.py` (e.g. `Zamowienie`, `Klient`, `Koszyk`).
+The sample tests pick classes and diagrams from any real project and skip when it has none (for example, the pattern sample applies an edit and a diagram fragment).
 
 ### Smoke test on your own project
 
 ```
 git clone https://github.com/Nikodem5/vpp-mcp
 cd vpp-mcp
-python -m pip install -e .
+python -m pip install -e ".[dev]"
 python tests/smoke_test.py "C:\path\to\project.vpp"
 ```
 
@@ -291,7 +304,7 @@ The test only reads your file. It checks the parser and the verifier, then creat
 | `vpp_mcp/project.py` | Reading: classes, members, types, relationships, diagrams. |
 | `vpp_mcp/edit.py` | Writing the class model and class diagram. |
 | `vpp_mcp/layout.py` | Automatic class layout (simulated annealing) and orthogonal line routing (A*). |
-| `vpp_mcp/patterns.py` | Creational patterns (Singleton, Builder, Factory Method, Abstract Factory, Prototype) built from `edit.py` operations. |
+| `vpp_mcp/patterns.py` | Creational and structural patterns (Singleton, Builder, Factory Method, Abstract Factory, Prototype, Adapter, Facade, Decorator, Composite) built from `edit.py` operations. |
 | `vpp_mcp/sequence.py` | Sequence diagrams: generator, deletion, description. |
 | `vpp_mcp/verify.py` | Structural verifier: references, ID uniqueness, model-view links, lists, canonical serialization. |
 | `vpp_mcp/render.py`, `vpp_mcp/render_seq.py` | PNG previews of class and sequence diagrams (Pillow). |

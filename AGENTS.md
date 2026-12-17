@@ -11,7 +11,7 @@ python -m pytest -v -rs
 python -m flake8 --select=F401,F821,F822,F823,F841 vpp_mcp tests
 ```
 
-CI runs the narrower `--select=F821,F822,F823`; hold your changes to the stricter set. Tests use the synthetic `.vpp` built by `tests/conftest.py`. Tests marked `sample` skip unless `VPP_SAMPLE` points at a real project; a run is green when the only skips are `sample` tests.
+Tests use the synthetic `.vpp` built by `tests/conftest.py`. Tests marked `sample` skip unless `VPP_SAMPLE` points at a real project; a run is green when the only skips are `sample` tests.
 
 ## The `.vpp` format
 
@@ -35,6 +35,7 @@ Read `docs/format-class-model.md` or `docs/format-sequence-diagrams.md` before t
 - Branch from `main`; `main` is protected, so everything lands via PR. One focused change per PR, with what changed, why, and how it was verified.
 - Authorship stays with the maintainer: no AI co-author trailers or "generated with" lines in commits, PRs, code or docs.
 - Merge only after the maintainer (or the orchestrating agent, on the maintainer's go-ahead) approves and CI is green.
+- Stacked PRs (based on another PR's branch): before merging the base PR, retarget the stacked one with `gh pr edit N --base main`. Deleting a base branch makes GitHub close every PR still targeting it, and a closed PR with a deleted base cannot be reopened.
 
 ## Multi-agent work
 

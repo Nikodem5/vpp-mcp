@@ -57,10 +57,11 @@ Working scripts are in
 ## 1. Overall structure of one sequence diagram
 
 ```
-DIAGRAM row (DIAGRAM_TYPE='InteractionDiagram', PARENT_MODEL_ID NULL)
+DIAGRAM row (DIAGRAM_TYPE='InteractionDiagram', PARENT_MODEL_ID NULL or Model folder id)
   _rootFrame=<FrameId>; Child=(<D:DE>...); customizedSortDiagramElementIds=("DE",...)
-MODEL_ELEMENT Frame        (PARENT_ID NULL, NAME = diagram name, listed in rootModelElements)
-  Child=( <F:actor>, <F:lifeline>..., <F:topLevelCombinedFragment>..., <F:gate> )
+MODEL_ELEMENT Frame        (PARENT_ID NULL, or a Model folder id when the diagram is in a folder;
+                            NAME = diagram name; listed in rootModelElements when top-level)
+  Child=( <F:actor>, <F:lifeline>..., <F:topLevelCombinedFragment>..., <F:gate>, [<F:topLevelOccurrence>] )
   gates=( <F:gate> )                              (only if gates exist)
   ├─ InteractionActor      (PARENT_ID = Frame)
   ├─ InteractionLifeLine   (PARENT_ID = Frame) with nested activations=( {Activation} )
@@ -68,6 +69,7 @@ MODEL_ELEMENT Frame        (PARENT_ID NULL, NAME = diagram name, listed in rootM
   │    └─ InteractionOperand (PARENT_ID = CombinedFragment), guard={InteractionConstraint}
   │         ├─ nested CombinedFragment (PARENT_ID = operand)
   │         └─ InteractionOccurrence (ref) (PARENT_ID = operand or Frame)
+  ├─ InteractionOccurrence (ref) (PARENT_ID = Frame; top-level ref directly in the frame)
   └─ Gate                  (PARENT_ID = Frame)
 MODEL_ELEMENT ModelRelationshipContainer "Message" (PARENT_ID = "relationships" root container)
   └─ Message rows          (PARENT_ID = Message container)
@@ -75,7 +77,8 @@ MODEL_ELEMENT ModelRelationshipContainer "Message" (PARENT_ID = "relationships" 
 
 - The Frame is **not drawn**: there is no Frame DE. Its `_modelViews=NULL` and it has no `_masterViewId`.
 - The Frame's NAME equals the diagram name in the samples.
-- Diagrams and frames go at the root: append the diagram ID to `DIAGRAMS_DEFINITION` and the frame ID to `ROOT_MODEL_ELEMENTS_DEFINITION`.
+- At the root: append the diagram ID to `DIAGRAMS_DEFINITION` and the frame ID to `ROOT_MODEL_ELEMENTS_DEFINITION`.
+- In a Model folder (`folder` field in the diagram spec): `DIAGRAM.PARENT_MODEL_ID` is the folder id, the diagram definition gets `parentModel=<folderPath>`, the folder's `_subDiagrams` gets the quoted diagram id, and the Frame's `PARENT_ID` is the folder id (so the Frame is **not** in `rootModelElements`; it is in the folder's `Child` as `<folderPath:FrameId>`). References to the Frame and its children become path-qualified `<folderPath:FrameId>` / `<folderPath:FrameId:child>`, including `_rootFrame`. The diagram stays in `DIAGRAMS_DEFINITION`. See [format-class-model.md](format-class-model.md) section 14.
 
 ### Everything that must be appended or updated (new project with no SDs yet)
 
@@ -87,8 +90,8 @@ MODEL_ELEMENT ModelRelationshipContainer "Message" (PARENT_ID = "relationships" 
    - `Child` lists `<relRoot:msgContainer:msgId>` for every message.
    - Note: one Thesis sample lists the container under the root as `<gTlK...>` without a prefix. Others use `<root:child>`. VP accepted `<root:child>` when it re-saved the earlier agent's containers.
 3. In PROJECT_INFO:
-   - Append to ROOT_MODEL_ELEMENTS_DEFINITION `Child`: each Frame ID, as `<FrameId>`.
-   - Append to DIAGRAMS_DEFINITION `Child`: each diagram ID.
+   - Append to ROOT_MODEL_ELEMENTS_DEFINITION `Child`: each Frame ID, as `<FrameId>` (only for diagrams outside Model folders; a folder's Frame is listed in the folder's `Child` instead and the folder itself is at the root).
+   - Append to DIAGRAMS_DEFINITION `Child`: each diagram ID (diagrams in folders stay here too).
 4. No back-references are needed on Classes or Operations. Lifelines that point to a class, and messages that point to an operation, add nothing to the class or operation definitions. I verified this in Thesis.vpp.
 5. I added no `PROJECT_FILE` entries (see §9).
 
@@ -248,7 +251,7 @@ Lc6aJcaGAqACJQdv:"Actor":InteractionActor {
 
 It may also have `ToEndRelationships` and `lastModifiedTime`. An actor has **no activations**: messages to and from it have no from/toActivation.
 
-**Use-case Actors were not bound.** In every sample (SGT.vpp has 6 `Actor`s and 29 `InteractionActor`s with the same names) the InteractionActor is a separate model element with no reference to the use-case Actor. Neither element references the other. I followed that: one InteractionActor per diagram, named like the use-case Actor ("Klient", "System płatności", …). The checker confirms a use-case Actor with the same name exists. Binding the two (for example `baseClassifier=<ActorId>`) is unverified; don't do it without a sample.
+**Use-case Actors were not bound.** In every sample (SGT.vpp has 6 `Actor`s and 29 `InteractionActor`s with the same names) the InteractionActor is a separate model element with no reference to the use-case Actor. Neither element references the other. I followed that: one InteractionActor per diagram, named like the use-case Actor ("Klient", "System płatności", …). The generator does not look up or require a use-case Actor (only object participants resolve classes and operations), and `vpp_mcp/verify.py` does not check actor names. Binding the two (for example `baseClassifier=<ActorId>`) is unverified; don't do it without a sample.
 
 ---
 
@@ -461,6 +464,9 @@ AeijJQaGAqBwARVY:"InteractionUse":InteractionOccurrence {
 
 I named it after the target diagram ("SD04 Opłać zamówienie"). Thesis names it the same way, and SGT uses "InteractionUse". Pre-allocate the frame IDs of all diagrams so forward refs work: SD03 refers to SD04.
 
+- **Top-level ref (directly in the Frame):** the `InteractionOccurrence` model row has `PARENT_ID` = the Frame id and is listed in the Frame's `Child` as `<Frame:occId>`. Its DIAGRAM_ELEMENT has `PARENT_ID` NULL, no `_parent`, absolute `x`/`y`, `metaModelElement=<Frame:occId>`, and is listed in the diagram's `Child` and `customizedSortDiagramElementIds`. This is the only `ref` position that the generator emits without an operand (`oc['operand'] is None`); `describe_sequence_diagram` reports it as `(frame)` rather than `(operand)`.
+- **Nested ref (inside an operand):** the model row has `PARENT_ID` = the operand id and a path like `<Frame:CF:Operand:occId>`. In SGT its shape is a child of the operand DE (`PARENT_ID` = operand DE, `_parent=<D:operandDE>`, `x`/`y` relative to the operand). The current generator sets `NESTED_SHAPES = False` in `vpp_mcp/sequence.py`, so it writes nested fragments and occurrences as top-level shapes with absolute coordinates and no `_parent`, while the model rows keep the operand parent paths. `vpp_mcp/render_seq.py` understands both layouts. See §7 for the shape fields.
+
 ---
 
 ## 6. Gate (used for the SD11 "found message")
@@ -518,7 +524,7 @@ The message connector from a gate has `_points="10,10;<x>,<y>;"`: the first poin
 | Message (connector) | message ME | |
 | CombinedFragment | CF ME | PARENT_ID = operand DE if nested |
 | InteractionOperand | operand ME | always top level (no PARENT_ID), **absolute** coordinates |
-| InteractionOccurrence | occurrence ME | PARENT_ID = operand DE if inside an operand |
+| InteractionOccurrence | occurrence ME | PARENT_ID = operand DE when stored as a nested child shape; NULL for a top-level shape (a ref directly in the Frame, and currently all nested occurrences written by the generator because `NESTED_SHAPES = False`) |
 | Gate | gate ME | |
 
 **Nested shapes (verified in SGT, and the same convention appears in the 2026 input for UseCase inside System):**
@@ -672,9 +678,11 @@ AeijJQaGAqBwARVX:"InteractionUse":InteractionOccurrence {
 }
 ```
 
+A **top-level ref** (directly in the Frame, outside any operand) has the same model row parented to the Frame, but its DIAGRAM_ELEMENT has `PARENT_ID=NULL`, no `_parent`, absolute `x`/`y`, and `metaModelElement=<Frame:occId>`. It is still listed in the diagram's `Child`. With `NESTED_SHAPES = False` the generator also emits nested fragments/occurrences this way (model parent = operand, shape top-level).
+
 ---
 
-## 8. Layout heuristics used in add_sd.py
+## 8. Layout heuristics used by the generator (`vpp_mcp/sequence.py`)
 
 - Lifeline header at y=60; header height assumed 35; the first message at y=140.
 - Width estimate `tw()`:
@@ -683,11 +691,11 @@ AeijJQaGAqBwARVX:"InteractionUse":InteractionOccurrence {
   - uppercase: 7.5 px
   - everything else: 6.2 px
   - This is for Dialog 11.
-- Object lifeline width = max(100, tw("name : Class")+26). Actor width = max(60, tw(name)+14).
+- Object lifeline width = max(100, int((tw("name : Class")+10)·1.12)+24). Actor width = max(60, tw(name)+14).
 - Gaps between lifeline centres:
   - Start at max(190, (wᵢ+wᵢ₊₁)/2+50).
-  - Each message label needs min(tw(label),430)+40 across its span; if the gaps are short, spread the deficit evenly over the gaps it spans.
-  - A self message needs label + 80 to the right.
+  - Each message label needs L = min(int(tw(label)·1.1)+30, 480)+40 across its span; if the gaps are short, spread the deficit evenly over the gaps it spans.
+  - A self message needs L+40 to the right.
   - The label used is `seq: op(p : T, …) : Ret`, built from the model signature, because VP shows the signature.
 - Vertical spacing:
   - Normal message: 40.
@@ -721,29 +729,19 @@ AeijJQaGAqBwARVX:"InteractionUse":InteractionOccurrence {
 - **Message arguments** are not stored (no format known).
 - The meanings of operator codes other than 65/67/71/73 and of message `type=1` are inferred.
 
-## 10. Verification checklist (what verify.py does)
+## 10. Verification
 
-1. `PRAGMA integrity_check`, `foreign_key_check`.
-2. Every DEFINITION parses: string-aware tokenizer, balanced `{}`/`()`, header ID equals the row ID and header type equals MODEL_TYPE/SHAPE_TYPE/DIAGRAM_TYPE. No CR in new rows.
-3. IDs are unique across rows and nested `{ID:` objects. Every `<ref>` segment, split on `:` and `$`, resolves.
-4. Each DE `metaModelElement` ends in MODEL_ELEMENT_ID. The model element has a ModelView (container = diagram, view = DE) and `_masterViewId`. Each activation DE address matches its nested Activation block and that block's view. `_fromShape`/`_toShape`/`_parent` are in the same diagram; `_parent` equals PARENT_ID.
-5. Diagram `Child` equals its DE rows, `customizedSortDiagramElementIds` equals its DE rows, and `_rootFrame` is a Frame with the same name.
-6. The `Child` of every ModelRelationshipContainer, Frame, CombinedFragment and InteractionOperand equals the rows with that PARENT_ID, with correct full paths. Frame `gates` ⊆ `Child`. rootModelElements = rows with PARENT_ID NULL, and rootDiagrams = DIAGRAM rows.
-7. Messages:
-   - Each MessageEnd is listed in the end's From/ToEndRelationships, and there are no dangling ones.
-   - Activations belong to the end lifeline.
-   - A message to a lifeline has a toActivation, except creates. A message from a lifeline has a fromActivation.
-   - A self message has from = to and the same activation.
-   - The operation exists and its owner is the receiver's baseClassifier or a supertype (Generalization/Realization: `fromModel` = general/interface, `toModel` = specific).
-   - A create message's operation must be a constructor.
-   - `returnMessage` is consistent.
-   - The view endpoints are the end elements' views.
-8. Content matches `sd_data.py`: participants and their order, messages sorted by y against the flattened items (kind, ends, operation name and argument count, labels), and fragment path (operator, operand index, guard) per message and ref.
-9. Geometry: each message lies inside its operand's y-range, each activation inside its lifeline, and participants run left to right.
-10. Diff against the input: no row removed or changed, except the relationships container (`Child` appended + pmLastModified) and the PROJECT_INFO root lists (append-only).
-11. Negative test: a wrong operation owner and a message dropped from an operand were both detected.
+`vpp_mcp/verify.py` is a generic structural verifier for any diagram type; it does not contain sequence-specific semantic checks. It checks:
 
-The earlier agent's `vpp-edit/verify_vpp.py` reports 2 errors per activation (136 here). These are expected; it doesn't know about composite activation DEs.
+1. `PRAGMA integrity_check` returns `ok`. (`foreign_key_check` is not run.)
+2. Every `DEFINITION` parses, is stored in canonical form, and its header ID/type match the row columns.
+3. All object IDs (rows and nested objects) are unique, and every `<ref>` segment (split on `:` and `$`) resolves to a row or nested object, including Frame references, lifelines, nested activations and `Model` folder paths.
+4. Every `_modelViews` entry points at an existing `DIAGRAM_ELEMENT`; every `DIAGRAM_ELEMENT` references an existing diagram, model element (when set) and parent shape (when set).
+5. For each diagram, every top-level `DIAGRAM_ELEMENT` is listed in its `Child`, and `Child` references belong to that diagram.
+6. Each `ModelRelationshipContainer`'s `Child` equals the rows parented to it (so the `Message` container must list every message row).
+7. `ROOT_MODEL_ELEMENTS_DEFINITION` equals the `MODEL_ELEMENT` rows with `PARENT_ID` NULL (a frame inside a Model folder has the folder as parent and is not there; the folder is), and `DIAGRAMS_DEFINITION` equals all `DIAGRAM` rows (including diagrams placed in folders).
+
+It does **not** check message/operation binding, activation pairing, operand membership (`messages`/`Child` of fragments), `returnMessage` consistency, geometry, participant order, diff against the input, or `sd_data` content. Those were checked by the one-off `vpp-sd/verify.py` during the original work and are not part of the repository verifier. The generator itself validates specs in `convert_spec` and resolves operations in `Model.resolve`, and tests such as `tests/test_seq_signal.py`, `tests/test_seq_actor_generalization.py` and `tests/test_seq_top_ref.py` cover specific cases. `vpp_mcp/server.py` also compares verifier output before and after a write so pre-existing problems in the source do not block an edit.
 
 ## 11. Template sources
 
@@ -766,23 +764,16 @@ Clone with `git clone --depth 1 --filter=blob:none --no-checkout` and then `git 
   - InteractionActor next to unbound use-case Actors
 - Not useful: BlueGhost147/BPMN2UML, safir-medjeber/cpp_project (no sequence diagrams); LING71671/vpce had no .vpp.
 
-## 12. Scripts and reusable parts
+## 12. Implementation in `vpp_mcp/`
 
-`vpp-sd/` (one-off scripts from the original lab work; not in this repo — their logic now lives in `vpp_mcp/`)
+The original one-off `vpp-sd/` scripts are not in the repository; their logic now lives in `vpp_mcp/`:
 
-- **`add_sd.py`** (`python3 -I add_sd.py`; rebuilds from `input.vpp`, deterministic, writes `add_sd_log.txt`). It reads `../build/sd_data.py`.
-  - `new_id()`, `ts()`, `q()`, `hdr()`, `reflist()`, `views()`, `color()`, `fill()`, `caption()`, `FONT`, `LINE`, `GLINE` are generic serialization helpers.
-  - `Model`:
-    - parses classes, operations with parameter names and types, actors, and supertypes
-    - `resolve(classId, "op(a, b)")` matches by name and argument count, walking supertypes; it aborts on missing or ambiguous matches
-  - `Act` is the activation object; `path(frame)` gives its address.
-  - `SD`:
-    - `run()`/`items()`: semantic pass with numbering, activation stack and vertical cursor
-    - `layout()`: horizontal positions, activation extents, fragment and ref boxes
-    - `build(db)`: inserts all MODEL_ELEMENT, DIAGRAM and DIAGRAM_ELEMENT rows
-    - `label()`
-  - `append_ref_list(s, key, refs)` and `touch_top(s)` handle list appends.
-  - `main()` adds the Message container, updates relationships, and appends to PROJECT_INFO.
-  - The input format (sd_data items) is: `call/self/create/ret/found/sig`, `loop/opt (guard, items)`, `alt [(guard, items)…]`, `ref (diagramName, [participants])`. Participants are `('actor', name)` or `('obj', name, Class, created)`.
-- **`verify.py`** (`python3 -I verify.py [out.vpp] [input.vpp]`) implements §10. Reusable parts: `tokenize()`, `lst()`, `gi()`, and the generic sections A–F and H; section G is specific to sd_data.
-- **`preview.py`** (`python3 -I preview.py file.vpp outdir`) draws a PNG per InteractionDiagram from the stored DE geometry with PIL, resolving `_parent` relative coordinates. Use it to eyeball the layout; it does not reproduce VP rendering.
+- **`vpp_mcp/sequence.py`**
+  - `build_sequence_diagrams(ed, specs)` validates each spec (`convert_spec`), resolves operations (`Model.resolve`), runs layout and inserts `MODEL_ELEMENT`, `DIAGRAM` and `DIAGRAM_ELEMENT` rows. It also handles folder placement (`folder` per diagram) and `replace_existing` deletion is done by the server before rebuilding.
+  - `delete_sequence_diagram(ed, name)` deletes a diagram (refusing if another diagram's `refersTo` points at its frame), its frame, participants, messages, fragments, and `_subDiagrams` entries.
+  - `describe_sequence_diagram(p, name)` returns participants, messages with VP numbering and kind, fragments with guards, and refs as `(frame)` or `(operand)`.
+  - Input item types: `call`, `self`, `create`, `return`, `found`, `signal`, `loop`, `opt`, `alt`, `ref`. Participants are `{"actor": name}` or `{"name": obj, "class": Class, "created": bool}`.
+  - The `SD` class is the builder: `run()` / `items()` assign numbering and activations, `layout()` computes horizontal positions, activation extents and fragment/ref boxes, and `build()` serializes the rows. `NESTED_SHAPES = False` currently writes nested fragments and occurrences as top-level shapes with absolute coordinates.
+- **`vpp_mcp/render_seq.py`**: `render_sequence_diagram(path, diagram, out_png, scale, vp_like_children)` draws a PNG preview from the stored geometry (lifelines, activations, messages, fragments, refs, gates), handling `_parent` relative coordinates.
+- **`vpp_mcp/verify.py`**: the generic structural checker described in §10.
+- **`tests/smoke_test.py`**: end-to-end check on any `.vpp` project (parser round-trip, verifier, one class edit and one sequence diagram).

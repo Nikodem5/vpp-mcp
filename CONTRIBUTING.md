@@ -17,23 +17,25 @@ Use the [issue forms](https://github.com/Nikodem5/vpp-mcp/issues/new/choose):
 2. Set up the environment (Python 3.10+):
 
    ```
-   python -m pip install -e . pytest
+   python -m pip install -e . pytest flake8
    ```
 
-3. Make your change and run the tests:
+3. Make your change and run the tests and the lint check:
 
    ```
    python -m pytest -q
+   python -m flake8 --select=F821,F822,F823 vpp_mcp tests
    ```
 
-   Tests that need a real Visual Paradigm project are skipped unless you point them at one:
+   The `flake8` command is the same check CI runs (undefined names). `tests/smoke_test.py` works on any `.vpp` with a class diagram: `python tests/smoke_test.py path/to/project.vpp`. It writes an edited copy to the temp directory and prints its path.
+
+   Tests that need a real Visual Paradigm project are skipped cleanly unless you point them at one with `VPP_SAMPLE`:
 
    ```
    VPP_SAMPLE=path/to/project.vpp python -m pytest -q
    ```
 
-   (On Windows PowerShell: `$env:VPP_SAMPLE = "path\to\project.vpp"`.) The sample is only read, never modified.
-   `tests/smoke_test.py` works on any `.vpp` with a class diagram: `python tests/smoke_test.py path/to/project.vpp`. It writes an edited copy to the temp directory and prints its path.
+   (On Windows PowerShell: `$env:VPP_SAMPLE = "path\to\project.vpp"`.) Without `VPP_SAMPLE`, `tests/test_patterns.py`, `tests/test_render.py`, `tests/test_render_seq.py`, and the sample-marked tests in `tests/test_folder.py` and `tests/test_seq_top_ref.py` are skipped. The sample is only read, never modified; test outputs go to pytest's temporary directory. `tests/test_patterns.py` expects classes named in its docstring (for example `Zamowienie`, `Klient`, `Koszyk`).
 
 4. Open a pull request against `main`.
 

@@ -48,7 +48,7 @@ A `.vpp` file is a SQLite database. Visual Paradigm stores every model and diagr
 - **Structural verifier** (`verify.py`): SQLite integrity check, every definition parses and is in canonical form, ID uniqueness, all references resolve, model-view links are consistent, the root element and diagram lists in `PROJECT_INFO`. These are the invariants that every file saved by VP satisfies, so a violation means an edit broke something.
 - **Automatic layout** (`layout.py`): VP draws a relationship as a straight line between the centres of two shapes, so a layout is scored on exactly that. A seeded simulated-annealing search (several restarts, positions snapped to a 10 px grid) minimizes a cost made of overlapping boxes, lines running through other classes, crossing lines, distance between related classes, and the overall size and aspect ratio. A subset of classes can be marked movable so new classes fit into an existing layout.
 - **Orthogonal routing** (`layout.py`): an A* search on a 10 px grid routes each relationship around the class boxes. Shorter edges are routed first, bends, crossings and overlaps with earlier routes are penalised, anchor points are spread along the box sides, and line ends are perpendicular to the border. An edge with no route falls back to a straight line.
-- **Creational patterns** (`patterns.py`): each pattern is a composition of the same edit operations that `vpp_edit_class_model` exposes (add class, add member, add relationship, set stereotype, layout), so it goes through the same verified pipeline.
+- **Creational patterns** (`patterns.py`): each pattern is a composition of the same edit operations that `vpp_edit_class_model` exposes (add class, add member, add/change operation, add relationship, set stereotype, fit class, add a fragment diagram), so it goes through the same verified pipeline.
 - **PNG previews** (`render.py`, `render_seq.py`): class and sequence diagrams drawn with Pillow from the geometry stored in the file.
 
 ```mermaid
@@ -74,6 +74,8 @@ flowchart LR
 You need:
 - Python 3.10 or newer and git (instructions for each system below),
 - the Claude desktop app (Claude Desktop) or Claude Code.
+
+Installing the package also creates a `vpp-mcp` command, a shortcut for `python -m vpp_mcp`. If it is on your `PATH`, you can use it instead of `python -m vpp_mcp` in the client configuration below.
 
 ### Windows
 
@@ -226,7 +228,7 @@ Then restart the Claude app.
 1. Save the project in VP, preferably close it.
 2. Ask Claude for a change and give the full path to the `.vpp` file. Claude saves the result under a new name, e.g. `project-v2.vpp`.
 3. Open the new file in VP, check it and save it right away (Ctrl+S).
-4. Tidy up relationship lines and, if needed, message labels. The server draws simple edge-to-edge lines and the layout is approximate.
+4. Tidy up relationship lines and, if needed, message labels. After `auto_layout`, connectors are routed orthogonally (unless `route=false`); connectors added by `add_relationship` or `add_to_diagram` are straight edge-to-edge lines, and the layout is approximate.
 
 Messages on sequence diagrams must point to operations that exist in the receiver's class, its superclass or an interface. Matching is by name and number of arguments. If an operation is missing, Claude adds it to the class diagram first, which keeps the class diagram and sequence diagrams consistent.
 
@@ -258,13 +260,17 @@ Messages on sequence diagrams must point to operations that exist in the receive
 
 ## Testing
 
-CI runs `python -m pytest -q` on Ubuntu, Windows and macOS with Python 3.10 and 3.13. Unit tests that do not need a project file (e.g. the orthogonal router in `tests/test_route.py`) run everywhere. Tests that need a real project saved in VP (patterns, PNG renderers) are skipped unless you point them at one with `VPP_SAMPLE`:
+CI runs `python -m pytest -q` on Ubuntu, Windows and macOS with Python 3.10 and 3.13, after checking for undefined names with `flake8 --select=F821,F822,F823 vpp_mcp tests`.
+
+Unit tests that need no project file run everywhere: `tests/test_notation.py`, `tests/test_refs.py`, `tests/test_route.py`, `tests/test_server_write.py`, `tests/test_seq_actor_generalization.py`, `tests/test_seq_signal.py`, the synthetic `.vpp` tests in `tests/test_folder.py`, and the model/shape test in `tests/test_seq_top_ref.py`.
+
+Tests that need a real project saved in VP are skipped unless you point them at one with `VPP_SAMPLE`: `tests/test_patterns.py`, `tests/test_render.py`, `tests/test_render_seq.py`, and the sample-marked tests in `tests/test_folder.py` and `tests/test_seq_top_ref.py`. The sample is only read; results go to pytest's temporary directory.
 
 ```
 VPP_SAMPLE=project.vpp python -m pytest tests/test_patterns.py -q
 ```
 
-The pattern tests expect a project with classes named as in `tests/test_patterns.py`.
+The pattern tests expect a project with the classes named in the docstring of `tests/test_patterns.py` (e.g. `Zamowienie`, `Klient`, `Koszyk`).
 
 ### Smoke test on your own project
 
@@ -289,7 +295,7 @@ The test only reads your file. It checks the parser and the verifier, then creat
 | `vpp_mcp/sequence.py` | Sequence diagrams: generator, deletion, description. |
 | `vpp_mcp/verify.py` | Structural verifier: references, ID uniqueness, model-view links, lists, canonical serialization. |
 | `vpp_mcp/render.py`, `vpp_mcp/render_seq.py` | PNG previews of class and sequence diagrams (Pillow). |
-| `vpp_mcp/server.py` | MCP server (FastMCP, stdio). |
+| `vpp_mcp/server.py` | MCP server (FastMCP, stdio); the package also installs it as the `vpp-mcp` command. |
 | `docs/` | [Format documentation](docs/): the `.vpp` format the server is based on. |
 
 ## Contributing

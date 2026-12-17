@@ -8,7 +8,7 @@ Powstał przy przedmiocie *Wzorce projektowe* (AGH), gdzie wszystkie diagramy ro
 
 > Nieoficjalne narzędzie, niezwiązane z firmą Visual Paradigm. Format plików został odczytany z prawdziwych projektów i przetestowany na **Visual Paradigm Community Edition 18.1 (build 20260914)**. Serwer nigdy nie zmienia twojego pliku. Zawsze zapisuje zmienioną **kopię**, ale i tak trzymaj własną kopię zapasową.
 
-*English: an unofficial MCP server that lets Claude read and edit Visual Paradigm `.vpp` projects (class model, class diagram, sequence diagrams). It always writes an edited copy and verifies it before saving. Docs are in Polish; tool descriptions mix Polish and English.*
+Uwaga: opisy narzędzi i komunikaty błędów zwracane przez serwer są po polsku. Dokumentacja formatu w `docs/` jest po angielsku (polski indeks: [docs/README.pl.md](docs/README.pl.md)). Claude radzi sobie z tym bez problemu i odpowiada w twoim języku.
 
 ## Co można z nim zrobić
 
@@ -35,6 +35,28 @@ Przykładowe polecenia dla Claude'a:
 | `vpp_render_sequence` | Podgląd diagramu sekwencji jako PNG (linie życia, aktywacje, komunikaty z numeracją, fragmenty loop/alt/opt, ref). |
 | `vpp_verify` | Kontrola struktury pliku. |
 
+## Jak to działa
+
+Plik `.vpp` to baza SQLite. Visual Paradigm zapisuje każdy element modelu i diagramu jako jeden wiersz, którego kolumna `DEFINITION` zawiera element w notacji tekstowej VP. Nie ma publicznej specyfikacji, więc format został odczytany z prawdziwych projektów (m.in. plików zapisanych przez VP Community Edition 18.1 i publicznych projektów `.vpp` z GitHuba) i opisany w [docs/](docs/README.pl.md).
+
+- **Parser i serializator notacji** (`notation.py`): zamienia definicję na drzewo i z powrotem. Odtwarza bajt w bajt każdą definicję zapisaną przez VP (`dump(parse(s)) == s`), więc edycja zmienia tylko to, co naprawdę trzeba. `roundtrip_ok` sprawdza to dla każdej definicji (test dymny sprawdza każdy wiersz twojego projektu).
+- **Bezpieczny proces zapisu.** Źródło nigdy nie jest zmieniane. Serwer kopiuje je do pliku tymczasowego obok `output_path`, wykonuje po kolei operacje, a wynik przenosi na miejsce tylko wtedy, gdy wszystkie operacje się udały i weryfikator struktury nie zgłosił błędu. Odmówi też zapisu do pliku, który jest otwarty w VP (obok niego leży plik blokady `.<nazwa>.vpp.lck`).
+- **Weryfikator struktury** (`verify.py`): sprawdzenie integralności SQLite, parsowanie i kanoniczna postać każdej definicji, unikalność ID, rozwiązywanie wszystkich odwołań, spójność powiązań model–widok oraz listy elementów głównych i diagramów w `PROJECT_INFO`. To niezmienniki, które spełnia każdy plik zapisany przez VP, więc ich naruszenie oznacza, że edycja coś zepsuła.
+- **Automatyczny układ** (`layout.py`): VP rysuje relację jako prostą linię między środkami dwóch kształtów, więc układ jest oceniany dokładnie na tej podstawie. Symulowane wyżarzanie z ustalonym ziarnem (kilka prób, pozycje przyciągane do siatki 10 px) minimalizuje koszt złożony z nakładających się pudełek, linii przechodzących przez inne klasy, przecięć linii, odległości między powiązanymi klasami oraz ogólnego rozmiaru i proporcji obrazu. Podzbiór klas można oznaczyć jako ruchomy, żeby nowe klasy wpasowały się w istniejący układ.
+- **Ortogonalne prowadzenie linii** (`layout.py`): wyszukiwanie A* na siatce 10 px prowadzi każdą relację wokół pudełek klas. Krótsze krawędzie są prowadzone najpierw, zgięcia, przecięcia i nakładanie się na wcześniejsze trasy są karane, punkty zaczepienia są rozsuwane wzdłuż boków pudełek, a końce linii są prostopadłe do krawędzi. Krawędź bez trasy wraca do linii prostej.
+- **Wzorce kreacyjne** (`patterns.py`): każdy wzorzec to zestawienie tych samych operacji edycji, które udostępnia `vpp_edit_class_model` (dodanie klasy, składowej, zmiana metody, relacja, stereotyp, dopasowanie rozmiaru, diagram fragmentu), więc przechodzi przez ten sam weryfikowany proces.
+- **Podglądy PNG** (`render.py`, `render_seq.py`): diagramy klas i sekwencji rysowane biblioteką Pillow z geometrii zapisanej w pliku.
+
+```mermaid
+flowchart LR
+    A["Żądanie"] --> B["Kopia tymczasowa źródła"]
+    B --> C["Wykonaj operacje po kolei"]
+    C -->|błąd| X["Usuń plik tymczasowy, oryginał nietknięty"]
+    C --> D{"Czy weryfikator przechodzi?"}
+    D -->|nie| X
+    D -->|tak| E["Przenieś do output_path"]
+```
+
 ## Bezpieczeństwo
 
 - Każda zmiana trafia do nowego pliku (`output_path`). Oryginał zostaje nietknięty.
@@ -48,6 +70,8 @@ Przykładowe polecenia dla Claude'a:
 Potrzebujesz:
 - Pythona 3.10 lub nowszego i gita (instrukcje dla każdego systemu niżej),
 - aplikacji Claude na komputer (Claude Desktop) albo Claude Code.
+
+Instalacja pakietu tworzy też polecenie `vpp-mcp`, skrót do `python -m vpp_mcp`. Jeśli jest w `PATH`, możesz użyć go zamiast `python -m vpp_mcp` w konfiguracji klienta poniżej.
 
 ### Windows
 
@@ -200,7 +224,7 @@ Potem uruchom ponownie aplikację Claude.
 1. Zapisz projekt w VP i najlepiej go zamknij.
 2. Poproś Claude'a o zmianę i podaj pełną ścieżkę do pliku `.vpp`. Claude zapisze wynik pod nową nazwą, np. `projekt-v2.vpp`.
 3. Otwórz nowy plik w VP, sprawdź i od razu zapisz (Ctrl+S).
-4. Uporządkuj linie relacji i ewentualnie podpisy komunikatów. Serwer rysuje proste linie od krawędzi do krawędzi, a układ jest przybliżony.
+4. Uporządkuj linie relacji i ewentualnie podpisy komunikatów. Po `auto_layout` linie są prowadzone ortogonalnie (chyba że podasz `route=false`); linie dodane przez `add_relationship` lub `add_to_diagram` są proste, od krawędzi do krawędzi, a układ jest przybliżony.
 
 Komunikaty na diagramach sekwencji muszą wskazywać metody, które istnieją w klasie odbiorcy, jej nadklasie albo interfejsie. Dopasowanie idzie po nazwie i liczbie argumentów. Jeśli metody brakuje, Claude dodaje ją najpierw do diagramu klas, co jest zgodne z wymaganiem spójności diagramu klas i diagramów sekwencji.
 
@@ -230,7 +254,19 @@ Komunikaty na diagramach sekwencji muszą wskazywać metody, które istnieją w 
 
 `fragment_folder` umieszcza diagram fragmentu w folderze Model. Rozmieszczenie nowych klas można ustawić w `positions` (`{"Klasa": [x, y]}`), a diagramy sekwencji „po zmianach” generuje się przez `vpp_add_sequence_diagrams` z `replace_existing`. Typowy przebieg do studium wzorców: kopia „przed” (z fragmentem diagramu), wzorzec nałożony na drugą kopię, diagramy sekwencji, zrzuty z VP.
 
-Testy wzorców (potrzebują własnego projektu zapisanego w VP z klasami o nazwach jak w tests/test_patterns.py): `VPP_SAMPLE=projekt.vpp python -m pytest tests/test_patterns.py -q`.
+## Testowanie
+
+CI uruchamia `python -m pytest -q` na Ubuntu, Windows i macOS z Pythonem 3.10 i 3.13, po sprawdzeniu niezdefiniowanych nazw przez `flake8 --select=F821,F822,F823 vpp_mcp tests`.
+
+Testy jednostkowe, które nie potrzebują pliku projektu, działają wszędzie: `tests/test_notation.py`, `tests/test_refs.py`, `tests/test_route.py`, `tests/test_server_write.py`, `tests/test_seq_actor_generalization.py`, `tests/test_seq_signal.py`, testy na syntetycznym `.vpp` w `tests/test_folder.py` oraz test modelu i kształtu w `tests/test_seq_top_ref.py`.
+
+Testy, które potrzebują prawdziwego projektu zapisanego w VP, są pomijane, dopóki nie wskażesz go przez `VPP_SAMPLE`: `tests/test_patterns.py`, `tests/test_render.py`, `tests/test_render_seq.py` oraz testy próbkowe w `tests/test_folder.py` i `tests/test_seq_top_ref.py`. Próbka jest tylko czytana, a wyniki trafiają do katalogu tymczasowego pytest.
+
+```
+VPP_SAMPLE=projekt.vpp python -m pytest tests/test_patterns.py -q
+```
+
+Testy wzorców oczekują projektu z klasami o nazwach z docstringa `tests/test_patterns.py` (np. `Zamowienie`, `Klient`, `Koszyk`).
 
 ## Test na własnym projekcie
 
@@ -250,10 +286,12 @@ Test tylko czyta twój plik. Sprawdza parser i weryfikator, a potem tworzy w kat
 | `vpp_mcp/notation.py` | Parser i serializer tekstowego formatu, w którym VP zapisuje model. Odtwarza bajt w bajt każdą definicję z plików zapisanych przez VP. |
 | `vpp_mcp/project.py` | Odczyt: klasy, składowe, typy, relacje, diagramy. |
 | `vpp_mcp/edit.py` | Zapis modelu klas i diagramu klas. |
+| `vpp_mcp/layout.py` | Automatyczny układ klas (symulowane wyżarzanie) i ortogonalne prowadzenie linii (A*). |
 | `vpp_mcp/patterns.py` | Wzorce kreacyjne (Singleton, Budowniczy, Metoda wytwórcza, Fabryka abstrakcyjna, Prototyp) zbudowane na operacjach z `edit.py`. |
 | `vpp_mcp/sequence.py` | Diagramy sekwencji: generator, usuwanie, opis. |
 | `vpp_mcp/verify.py` | Weryfikator struktury: odwołania, unikalność ID, powiązania model–widok, listy, kanoniczny zapis. |
-| `vpp_mcp/server.py` | Serwer MCP (FastMCP, stdio). |
+| `vpp_mcp/render.py`, `vpp_mcp/render_seq.py` | Podglądy PNG diagramów klas i sekwencji (Pillow). |
+| `vpp_mcp/server.py` | Serwer MCP (FastMCP, stdio); pakiet instaluje go też jako polecenie `vpp-mcp`. |
 | `docs/` | Opis formatu `.vpp`, na którym opiera się serwer. |
 
 Plik `.vpp` to baza SQLite, w której VP zapisuje elementy modelu i diagramów we własnej notacji tekstowej. Szczegóły są w [docs/](docs/README.pl.md).

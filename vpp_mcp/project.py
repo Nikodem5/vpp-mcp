@@ -4,9 +4,10 @@ from __future__ import annotations
 import os
 import sqlite3
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Dict, List, Optional
 
-from .notation import Obj, Lst, Raw, At, parse, dump, unquote
+from .notation import Obj, Lst, Raw, At, parse
 
 VIS = {None: "-", "71": "+"}                 # attributes: no key = private
 VIS_OP = {None: "+", "71": "+", "66": "-"}   # operations: no key renders "+", 66 = private (confirmed in VP 18.1)
@@ -56,7 +57,9 @@ class Project:
         if not os.path.exists(path):
             raise VppError(f"Nie ma pliku: {path}")
         self.path = path
-        uri = f"file:{path}?mode=ro" if readonly else f"file:{path}"
+        uri = Path(path).resolve().as_uri()
+        if readonly:
+            uri += "?mode=ro"
         self.conn = sqlite3.connect(uri, uri=True)
         self.conn.execute("PRAGMA foreign_keys=OFF")
         self.readonly = readonly
@@ -91,7 +94,7 @@ class Project:
     def stereotype_names(self, o: Obj) -> List[str]:
         out = []
         for r in o.refs("stereotypes"):
-            row = self.me.get(r.split(":")[-1])
+            row = self.me.get(ref_id(r))
             if row:
                 out.append(row.name)
         return out
@@ -148,6 +151,51 @@ class Project:
         return r.name if r and r.name else rid
 
     # ------------------------------------------------------------ types
+    def _bind_base(self, o: Obj, key: str = "bindedType") -> Optional[str]:
+        v = o.get(key)
+        if isinstance(v, Raw) and v.text.startswith("<"):
+            return self.name_of(v.text)
+        if o.has(key + "_string"):
+            return o.text(key + "_string")
+        return None
+
+    def _bind_args(self, tb: Obj) -> List[str]:
+        dets = tb.get("details")
+        if isinstance(dets, Obj):
+            items = [dets]
+        elif isinstance(dets, Lst):
+            items = dets.items
+        else:
+            items = []
+        args: List[str] = []
+        for det in items:
+            if not isinstance(det, Obj) or not det.has("arguments"):
+                continue
+            a = det.get("arguments")
+            vals = [a] if isinstance(a, Obj) else ([x for x in a.items if isinstance(x, Obj)] if isinstance(a, Lst) else [])
+            for v in vals:
+                if v.type == "TemplateTypeBindInfo":
+                    name = self._bind_name(v)
+                    if name:
+                        args.append(name)
+        return args
+
+    def _bind_name(self, b: Obj) -> str:
+        base = self._bind_base(b)
+        args = self._bind_args(b)
+        if base and not args:
+            nested = b.get("templateTypeBindInfo")
+            if isinstance(nested, Obj):
+                nargs = self._bind_args(nested)
+                if nargs:
+                    return f"{base}<{', '.join(nargs)}>"
+                nb = self._bind_base(nested)
+                if nb:
+                    return self._bind_name(nested)
+        if base and args:
+            return f"{base}<{', '.join(args)}>"
+        return base or ""
+
     def type_text(self, o: Obj, key: str = "type") -> str:
         tb = o.get("templateTypeBindInfo")
         base = None
@@ -157,16 +205,7 @@ class Project:
         elif o.has(key + "_string"):
             base = o.text(key + "_string")
         if isinstance(tb, Obj):
-            args = []
-            for det in _walk_objs(tb):
-                if det is tb:
-                    continue
-                if det.type == "TemplateTypeBindInfo":
-                    t = det.get("bindedType")
-                    if isinstance(t, Raw) and t.text.startswith("<"):
-                        args.append(self.name_of(t.text))
-                    elif det.has("bindedType_string"):
-                        args.append(det.text("bindedType_string"))
+            args = self._bind_args(tb)
             if base and args:
                 return f"{base}<{', '.join(args)}>"
         return base or ("void" if key == "returnType" else "")
@@ -228,7 +267,7 @@ class Project:
 
     def _end_cls(self, end: Obj) -> str:
         v = end.get("EndModelElement") or end.get("type")
-        return v.text.strip("<>").split(":")[-1] if isinstance(v, Raw) else ""
+        return ref_id(v.text) if isinstance(v, Raw) else ""
 
     def _end(self, end: Obj) -> dict:
         return {"class": self.name_of("<" + self._end_cls(end) + ">"), "multiplicity": end.text("multiplicity"),

@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from mcp.server.fastmcp import FastMCP
 
+from .compare import compare_files
 from .edit import Editor
 from .patterns import PATTERNS, apply_pattern, describe_patterns
 from .project import Project, VppError, is_open_in_vp, lock_path
@@ -212,6 +213,19 @@ def vpp_list_relationships(path: str, class_name: Optional[str] = None) -> str:
             return _json([{"id": x["id"], "kind": x["kind"], "text": x["text"]} for x in rels])
         finally:
             p.close()
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool()
+def vpp_compare(path_before: str, path_after: str) -> str:
+    """Porównuje modele klas dwóch plików .vpp (przed i po zmianach): dodane, usunięte i przemianowane klasy,
+    zmienione klasy (rodzaj, stereotypy, atrybuty, metody, wartości enumeracji) oraz dodane i usunięte relacje.
+    Zwraca JSON; pomija układ, diagramy i diagramy sekwencji. Pliki tylko czyta."""
+    try:
+        before = _check_source(path_before)
+        after = _check_source(path_after)
+        return _json(compare_files(before, after))
     except Exception as e:
         return _err(e)
 

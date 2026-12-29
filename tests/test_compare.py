@@ -5,7 +5,7 @@ from pathlib import Path
 
 from vpp_mcp import server
 from vpp_mcp.edit import Editor
-from vpp_mcp.notation import Obj, Raw, dump, ref
+from vpp_mcp.notation import Obj, Raw, dump, parse, ref
 from vpp_mcp.sequence import build_sequence_diagrams
 
 
@@ -38,6 +38,53 @@ def _rename_class(path, old, new):
         text = text.replace(old_head, f'{rid}:"{new}":Class', 1)
         c.execute("update MODEL_ELEMENT set NAME=?, DEFINITION=? where ID=?",
                   (new, text.encode("utf-8"), rid))
+        c.commit()
+    finally:
+        c.close()
+
+
+def _insert_class_row(path, class_id, name):
+    c = sqlite3.connect(path)
+    try:
+        obj = Obj(class_id, name, "Class", [])
+        c.execute("insert into MODEL_ELEMENT (ID, MODEL_TYPE, NAME, DEFINITION) values (?,?,?,?)",
+                  (class_id, "Class", name, dump(obj).encode("utf-8")))
+        c.commit()
+    finally:
+        c.close()
+
+
+def _rename_class_by_id(path, rid, old, new):
+    c = sqlite3.connect(path)
+    try:
+        raw = c.execute("select DEFINITION from MODEL_ELEMENT where ID=?", (rid,)).fetchone()[0]
+        text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+        old_head = f'{rid}:"{old}":Class'
+        assert old_head in text
+        text = text.replace(old_head, f'{rid}:"{new}":Class', 1)
+        c.execute("update MODEL_ELEMENT set NAME=?, DEFINITION=? where ID=?",
+                  (new, text.encode("utf-8"), rid))
+        c.commit()
+    finally:
+        c.close()
+
+
+def _rename_class_and_constructor(path, old, new):
+    c = sqlite3.connect(path)
+    try:
+        rows = c.execute(
+            "select ID, DEFINITION from MODEL_ELEMENT where MODEL_TYPE='Class' and NAME=?", (old,)
+        ).fetchall()
+        assert len(rows) == 1
+        rid, raw = rows[0]
+        text = raw.decode("utf-8") if isinstance(raw, (bytes, bytearray)) else raw
+        obj = parse(text)
+        obj.name, obj.name_raw = new, None
+        for child in obj.children():
+            if child.type == "Operation" and child.name == old:
+                child.name, child.name_raw = new, None
+        c.execute("update MODEL_ELEMENT set NAME=?, DEFINITION=? where ID=?",
+                  (new, dump(obj).encode("utf-8"), rid))
         c.commit()
     finally:
         c.close()
@@ -341,6 +388,141 @@ def test_lists_are_sorted_and_output_is_deterministic(synthetic_vpp, tmp_path):
     rels = data["relationships"]["added"]
     assert rels == sorted(rels, key=lambda r: (r["kind"], r["text"]))
     assert len(rels) == 3
+
+
+def test_rename_with_class_sharing_datatype_name_only_reports_rename(synthetic_vpp, tmp_path):
+    before = _copy(synthetic_vpp, tmp_path / "before.vpp")
+    _edit(before, lambda ed: ed.add_class("double", "class", operations=["+value() : double"]), seed=1)
+    after = _copy(before, tmp_path / "after.vpp")
+    _rename_class(after, "double", "Amount")
+    data = json.loads(server.vpp_compare(before, after))
+    assert data["classes"]["renamed"] == [{"from": "double", "to": "Amount"}]
+    assert data["classes"]["changed"] == []
+    assert data["classes"]["added"] == []
+    assert data["classes"]["removed"] == []
+    assert data["relationships"] == {"added": [], "removed": []}
+
+
+def test_rename_with_duplicate_class_name_only_reports_rename(synthetic_vpp, tmp_path):
+    before = _copy(synthetic_vpp, tmp_path / "before.vpp")
+    _edit(before, lambda ed: ed.add_attribute("Order", "-gw : Gateway"), seed=1)
+    _insert_class_row(before, "DUPGATEWAY000002", "Gateway")
+    after = _copy(before, tmp_path / "after.vpp")
+    _rename_class_by_id(after, "DUPGATEWAY000002", "Gateway", "LegacyGateway")
+    data = json.loads(server.vpp_compare(before, after))
+    assert data["classes"]["renamed"] == [{"from": "Gateway", "to": "LegacyGateway"}]
+    assert data["classes"]["changed"] == []
+    assert data["classes"]["added"] == []
+    assert data["classes"]["removed"] == []
+    assert data["relationships"] == {"added": [], "removed": []}
+
+
+def test_rename_to_deleted_class_name_keeps_removed_raw_names(synthetic_vpp, tmp_path):
+    before = _copy(synthetic_vpp, tmp_path / "before.vpp")
+
+    def prep(ed):
+        ed.add_class("Alpha", "class")
+        ed.add_class("Beta", "class")
+        ed.add_operation("Order", "+handle(x : Alpha) : void")
+        ed.add_operation("Order", "+handle(x : Beta) : void")
+        ed.add_relationship("dependency", "Order", "Alpha", stereotype="use")
+        ed.add_relationship("dependency", "Order", "Beta", stereotype="use")
+
+    _edit(before, prep, seed=1)
+    after = _copy(before, tmp_path / "after.vpp")
+    ed = Editor(after, author="test", seed=2)
+    try:
+        beta = ed.p.find_class("Beta")
+        beta_id = beta.id
+        order = ed.p.find_class("Order")
+        target = None
+        for member in order.obj.children():
+            if member.type != "Operation" or member.name != "handle":
+                continue
+            params = [c for c in member.children() if c.type == "Parameter"]
+            if params and isinstance(params[0].get("type"), Raw) and params[0].get("type").text == f"<{beta_id}>":
+                target = member
+        assert target is not None
+        order.obj.get("Child").items.remove(target)
+        ed.touch(order)
+        rel_id = next(r["id"] for r in ed.p.relationships()
+                      if r["kind"] == "dependency" and r["from"] == "Order"
+                      and r["to"] == "Beta" and r["stereotype"] == "use")
+        ed.remove_relationship(rel_id)
+        ed.commit()
+    finally:
+        ed.close()
+    c = sqlite3.connect(after)
+    c.execute("delete from MODEL_ELEMENT where ID=?", (beta_id,))
+    c.commit()
+    c.close()
+    _rename_class(after, "Alpha", "Beta")
+    data = json.loads(server.vpp_compare(before, after))
+    assert data["classes"]["renamed"] == [{"from": "Alpha", "to": "Beta"}]
+    assert data["classes"]["removed"] == [{"name": "Beta", "kind": "class"}]
+    assert data["classes"]["added"] == []
+    assert data["classes"]["changed"] == [
+        {"name": "Order", "operations": {"added": [], "removed": ["+handle(x : Beta) : void"]}},
+    ]
+    assert data["relationships"]["added"] == []
+    assert data["relationships"]["removed"] == [
+        {"kind": "dependency", "text": "Order ..> Beta «use»"},
+    ]
+
+
+def test_renamed_class_constructor_is_not_a_change(synthetic_vpp, tmp_path):
+    before = _copy(synthetic_vpp, tmp_path / "before.vpp")
+    _edit(before, lambda ed: ed.add_class("LegacyThing", "class",
+                                          operations=["+LegacyThing(x : int)"]), seed=1)
+    after = _copy(before, tmp_path / "after.vpp")
+    _rename_class_and_constructor(after, "LegacyThing", "NewThing")
+    data = json.loads(server.vpp_compare(before, after))
+    assert data["classes"]["renamed"] == [{"from": "LegacyThing", "to": "NewThing"}]
+    assert data["classes"]["changed"] == []
+    assert data["relationships"] == {"added": [], "removed": []}
+
+
+def test_rename_inside_generic_type_is_not_a_change(synthetic_vpp, tmp_path):
+    before = _copy(synthetic_vpp, tmp_path / "before.vpp")
+    _edit(before, lambda ed: ed.add_attribute("Order", "-gws : List<Gateway>"), seed=1)
+    after = _copy(before, tmp_path / "after.vpp")
+    _rename_class(after, "Gateway", "PaymentGateway")
+    data = json.loads(server.vpp_compare(before, after))
+    assert data["classes"]["renamed"] == [{"from": "Gateway", "to": "PaymentGateway"}]
+    assert data["classes"]["changed"] == []
+    assert data["relationships"] == {"added": [], "removed": []}
+
+
+def test_relationships_of_added_and_removed_classes_are_listed(synthetic_vpp, tmp_path):
+    before = _copy(synthetic_vpp, tmp_path / "before.vpp")
+
+    def prep_before(ed):
+        ed.add_class("OldNode", "class")
+        ed.add_relationship("dependency", "OldNode", "Order", stereotype="use")
+        ed.add_relationship("generalization", "OldNode", "OrderItem")
+
+    _edit(before, prep_before, seed=1)
+    after = _copy(synthetic_vpp, tmp_path / "after.vpp")
+
+    def prep_after(ed):
+        ed.add_class("NewNode", "class")
+        ed.add_relationship("dependency", "Order", "NewNode", stereotype="create")
+        ed.add_relationship("association", "NewNode", "OrderItem",
+                            target_multiplicity="1", target_role="items")
+
+    _edit(after, prep_after, seed=2)
+    data = json.loads(server.vpp_compare(before, after))
+    assert data["classes"]["added"] == [{"name": "NewNode", "kind": "class"}]
+    assert data["classes"]["removed"] == [{"name": "OldNode", "kind": "class"}]
+    assert data["classes"]["changed"] == []
+    assert data["relationships"]["added"] == [
+        {"kind": "association", "text": 'NewNode "" -- "1 items" OrderItem'},
+        {"kind": "dependency", "text": "Order ..> NewNode «create»"},
+    ]
+    assert data["relationships"]["removed"] == [
+        {"kind": "dependency", "text": "OldNode ..> Order «use»"},
+        {"kind": "generalization", "text": "OldNode --|> OrderItem"},
+    ]
 
 
 def test_errors_start_with_blad_and_files_are_not_changed(synthetic_vpp, tmp_path):

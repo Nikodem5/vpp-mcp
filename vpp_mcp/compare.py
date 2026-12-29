@@ -4,7 +4,21 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from typing import Dict, List, Optional, Tuple
 
-from .project import Project, Row
+from .project import Project, Row, ref_id
+
+
+class _ProjectView(Project):
+    """A loaded project seen with renamed element IDs resolved to their new names."""
+
+    def __init__(self, project: Project, renamed_ids: Dict[str, str]):
+        self.__dict__.update(project.__dict__)
+        self._renamed_ids = renamed_ids
+
+    def name_of(self, ref_text: str) -> str:
+        rid = ref_id(ref_text)
+        if rid in self._renamed_ids:
+            return self._renamed_ids[rid]
+        return super().name_of(ref_text)
 
 
 def compare_files(path_before: str, path_after: str) -> dict:
@@ -20,106 +34,89 @@ def compare_files(path_before: str, path_after: str) -> dict:
         before.close()
 
 
-def _member_texts(p: Project, row: Row, rename: Optional[Dict[str, str]] = None,
-                  owner_rename: Optional[Tuple[str, str]] = None) -> Dict[str, list]:
-    """Member lines exactly as vpp_list_classes(with_members=true) writes them, optionally with
-    class names in references mapped through ``rename``."""
-    orig_name_of = p.name_of
-    if rename:
-        def mapped(ref_text: str) -> str:
-            name = orig_name_of(ref_text)
-            return rename.get(name, name)
-        p.name_of = mapped
-    try:
-        m = p.member_lines(row)
-    finally:
-        p.name_of = orig_name_of
-    attrs = [a["text"] + (" {static}" if a["static"] else "") for a in m["attributes"]]
+def _member_entries(p: Project, row: Row,
+                    renamed_ids: Optional[Dict[str, str]] = None,
+                    owner_rename: Optional[Tuple[str, str]] = None) -> Dict[str, List[Tuple[str, str]]]:
+    """Member lines as vpp_list_classes(with_members=true) writes them, paired with member element IDs."""
+    view = _ProjectView(p, renamed_ids) if renamed_ids else p
+    m = view.member_lines(row)
+    children = row.obj.children()
+    attr_ids = [c.id for c in children if c.type == "Attribute"]
+    op_ids = [c.id for c in children if c.type == "Operation"]
+    lit_ids = [c.id for c in children if c.type == "EnumerationLiteral"]
+    attrs = [(cid, a["text"] + (" {static}" if a["static"] else ""))
+             for cid, a in zip(attr_ids, m["attributes"])]
     ops = []
-    for o in m["operations"]:
+    for cid, o in zip(op_ids, m["operations"]):
         text = o["text"]
         if owner_rename and o.get("constructor"):
             old, new = owner_rename
             if text[1:].startswith(old + "("):
                 text = text[0] + new + text[1 + len(old):]
-        ops.append(text + (" {static}" if o["static"] else "") + (" {abstract}" if o["abstract"] else ""))
-    return {"attributes": attrs, "operations": ops, "literals": list(m["literals"])}
+        text += (" {static}" if o["static"] else "") + (" {abstract}" if o["abstract"] else "")
+        ops.append((cid, text))
+    lits = [(cid, lit) for cid, lit in zip(lit_ids, m["literals"])]
+    return {"attributes": attrs, "operations": ops, "literals": lits}
 
 
-def _relation_text(rel: dict, rename: Optional[Dict[str, str]]) -> str:
-    """Relationship text with only its endpoint class names mapped through ``rename``."""
-    if not rename:
-        return rel["text"]
-    m = lambda n: rename.get(n, n)
-    kind = rel["kind"]
-    if kind == "generalization":
-        return f"{m(rel['subclass'])} --|> {m(rel['superclass'])}"
-    if kind == "realization":
-        return f"{m(rel['class'])} ..|> {m(rel['interface'])}"
-    if kind == "dependency":
-        st = rel.get("stereotype")
-        return f"{m(rel['from'])} ..> {m(rel['to'])}" + (f" «{st}»" if st else "")
-    if kind in ("association", "directed association", "aggregation", "composition"):
-        a, b = rel["from"], rel["to"]
-        sym = {"composition": "*--", "aggregation": "o--", "directed association": "-->"}.get(kind, "--")
-        la = (a["multiplicity"] or "") + ((" " + a["role"]) if a["role"] else "")
-        lb = (b["multiplicity"] or "") + ((" " + b["role"]) if b["role"] else "")
-        return f'{m(a["class"])} "{la}" {sym} "{lb}" {m(b["class"])}'
-    return rel["text"]
+def format_member_lines(project: Project, row: Row) -> Dict[str, list]:
+    """Attributes, operations and literals in the notation exposed by vpp_list_classes."""
+    entries = _member_entries(project, row)
+    return {field: [text for _, text in items] for field, items in entries.items()}
 
 
-def _relationships(p: Project, rename: Optional[Dict[str, str]]) -> List[Tuple[str, str, str]]:
-    """(kind, canonical text, original text) for every class relationship, excluding use-case ones."""
+def _relationship_items(p: Project, renamed_ids: Optional[Dict[str, str]] = None
+                        ) -> List[Tuple[Tuple[str, str], dict, str]]:
+    """(group key, raw payload, relationship ID) for every class relationship, excluding use-case ones."""
+    raw = [r for r in p.relationships() if r["kind"] != "association (use case)"]
+    if not renamed_ids:
+        return [((r["kind"], r["text"]), {"kind": r["kind"], "text": r["text"]}, r["id"]) for r in raw]
+    view = _ProjectView(p, renamed_ids)
+    canon = {r["id"]: r for r in view.relationships() if r["kind"] != "association (use case)"}
     out = []
-    for rel in p.relationships():
-        if rel["kind"] == "association (use case)":
-            continue
-        raw = rel["text"]
-        out.append((rel["kind"], _relation_text(rel, rename) if rename else raw, raw))
+    for r in raw:
+        c = canon[r["id"]]
+        out.append(((r["kind"], c["text"]), {"kind": r["kind"], "text": r["text"]}, r["id"]))
     return out
 
 
-def _diff_names(raw_before: List[str], canon_before: List[str],
-                raw_after: List[str]) -> Tuple[List[str], List[str]]:
-    """Multiset difference of member texts; added entries keep after-file names,
-    removed entries keep before-file names."""
-    b_pairs = sorted(zip(canon_before, raw_before))
-    a_pairs = sorted((x, x) for x in raw_after)
-    b_count = Counter(c for c, _ in b_pairs)
-    a_count = Counter(c for c, _ in a_pairs)
-    added = []
-    for canon, count in a_count.items():
-        excess = count - b_count.get(canon, 0)
-        if excess > 0:
-            raws = sorted(raw for c, raw in a_pairs if c == canon)
-            added.extend(raws[:excess])
-    removed = []
-    for canon, count in b_count.items():
-        excess = count - a_count.get(canon, 0)
-        if excess > 0:
-            raws = sorted(raw for c, raw in b_pairs if c == canon)
-            removed.extend(raws[:excess])
-    return sorted(added), sorted(removed)
+def _diff_grouped(before: List[Tuple[object, object, str]],
+                  after: List[Tuple[object, object, str]]) -> Tuple[List[object], List[object]]:
+    """Multiset difference by (canonical) group key.
 
+    Added entries come from ``after``; removed entries come from ``before``. When several
+    before entries share a canonical key but have different raw texts, element IDs choose
+    which persisted entries are unchanged, so the removed raw text comes from the deleted one.
+    """
+    before_groups: Dict[object, List[Tuple[object, str]]] = defaultdict(list)
+    after_groups: Dict[object, List[Tuple[object, str]]] = defaultdict(list)
+    for key, payload, eid in before:
+        before_groups[key].append((payload, eid))
+    for key, payload, eid in after:
+        after_groups[key].append((payload, eid))
 
-def _diff_relationships(before: List[Tuple[str, str, str]],
-                        after: List[Tuple[str, str, str]]) -> Tuple[List[dict], List[dict]]:
-    b_count = Counter((k, c) for k, c, _ in before)
-    a_count = Counter((k, c) for k, c, _ in after)
-    added = []
-    for key, count in a_count.items():
-        excess = count - b_count.get(key, 0)
-        if excess > 0:
-            raws = sorted(raw for k, c, raw in after if (k, c) == key)
-            added.extend({"kind": key[0], "text": raw} for raw in raws[:excess])
-    removed = []
-    for key, count in b_count.items():
-        excess = count - a_count.get(key, 0)
-        if excess > 0:
-            raws = sorted(raw for k, c, raw in before if (k, c) == key)
-            removed.extend({"kind": key[0], "text": raw} for raw in raws[:excess])
-    added.sort(key=lambda r: (r["kind"], r["text"]))
-    removed.sort(key=lambda r: (r["kind"], r["text"]))
+    added: List[object] = []
+    removed: List[object] = []
+    for key in sorted(set(before_groups) | set(after_groups), key=repr):
+        bs = before_groups.get(key, [])
+        as_ = after_groups.get(key, [])
+        if len(as_) > len(bs):
+            excess = len(as_) - len(bs)
+            candidates = sorted(as_, key=lambda x: (repr(x[0]), x[1]))
+            added.extend(payload for payload, _ in candidates[:excess])
+        elif len(bs) > len(as_):
+            after_ids = Counter(eid for _, eid in as_)
+            matched = set()
+            for i, (_, eid) in enumerate(bs):
+                if after_ids[eid] > 0:
+                    after_ids[eid] -= 1
+                    matched.add(i)
+            need = max(0, len(as_) - len(matched))
+            if need:
+                candidates = [i for i in range(len(bs)) if i not in matched]
+                candidates.sort(key=lambda i: (repr(bs[i][0]), bs[i][1]))
+                matched.update(candidates[:need])
+            removed.extend(payload for i, (payload, _) in enumerate(bs) if i not in matched)
     return added, removed
 
 
@@ -131,7 +128,7 @@ def _compare(before: Project, after: Project) -> dict:
 
     pairs: List[Tuple[Row, Row]] = []
     renamed = []
-    rename_map: Dict[str, str] = {}
+    renamed_ids: Dict[str, str] = {}
     used_before = set()
     used_after = set()
 
@@ -144,7 +141,7 @@ def _compare(before: Project, after: Project) -> dict:
         old_name, new_name = rb.name or "", ra.name or ""
         if old_name != new_name:
             renamed.append({"from": old_name, "to": new_name})
-            rename_map[old_name] = new_name
+            renamed_ids[rid] = new_name
 
     # 2. exact name among the leftovers (delete + recreate with the same name)
     by_name_before: Dict[str, List[Row]] = defaultdict(list)
@@ -161,18 +158,6 @@ def _compare(before: Project, after: Project) -> dict:
             used_before.add(rb.id)
             used_after.add(ra.id)
 
-    before_raw = {}
-    before_canon = {}
-    for r in before_rows:
-        owner = None
-        if rename_map:
-            new_name = rename_map.get(r.name or "")
-            if new_name is not None and new_name != (r.name or ""):
-                owner = (r.name or "", new_name)
-        before_raw[r.id] = _member_texts(before, r)
-        before_canon[r.id] = _member_texts(before, r, rename_map, owner) if rename_map else before_raw[r.id]
-    after_raw = {r.id: _member_texts(after, r) for r in after_rows}
-
     changed = []
     for rb, ra in pairs:
         entry: Dict[str, object] = {"name": ra.name or ""}
@@ -183,9 +168,23 @@ def _compare(before: Project, after: Project) -> dict:
         st_a = set(after.user_stereotypes(ra))
         if st_b != st_a:
             entry["stereotypes"] = {"added": sorted(st_a - st_b), "removed": sorted(st_b - st_a)}
-        b_raw, b_can, a_raw = before_raw[rb.id], before_canon[rb.id], after_raw[ra.id]
+
+        owner = None
+        new_name = renamed_ids.get(rb.id)
+        if new_name is not None and new_name != (rb.name or ""):
+            owner = (rb.name or "", new_name)
+        b_raw = _member_entries(before, rb)
+        b_can = _member_entries(before, rb, renamed_ids, owner) if renamed_ids else b_raw
+        a_raw = _member_entries(after, ra)
         for field in ("attributes", "operations", "literals"):
-            added, removed = _diff_names(b_raw[field], b_can[field], a_raw[field])
+            before_items = [
+                (canon_text, raw_text, mid)
+                for (mid, raw_text), (_, canon_text) in zip(b_raw[field], b_can[field])
+            ]
+            after_items = [(text, text, mid) for mid, text in a_raw[field]]
+            added, removed = _diff_grouped(before_items, after_items)
+            added.sort()
+            removed.sort()
             if added or removed:
                 entry[field] = {"added": added, "removed": removed}
         if len(entry) > 1:
@@ -202,9 +201,11 @@ def _compare(before: Project, after: Project) -> dict:
     renamed.sort(key=lambda x: (x["from"], x["to"]))
     changed.sort(key=lambda x: (x["name"], repr(x)))
 
-    before_rels = _relationships(before, rename_map)
-    after_rels = _relationships(after, None)
-    rel_added, rel_removed = _diff_relationships(before_rels, after_rels)
+    before_rels = _relationship_items(before, renamed_ids)
+    after_rels = _relationship_items(after)
+    rel_added, rel_removed = _diff_grouped(before_rels, after_rels)
+    rel_added.sort(key=lambda r: (r["kind"], r["text"]))
+    rel_removed.sort(key=lambda r: (r["kind"], r["text"]))
 
     identical = not (added_classes or removed_classes or renamed or changed or rel_added or rel_removed)
     return {

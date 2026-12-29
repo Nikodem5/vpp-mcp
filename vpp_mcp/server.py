@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from mcp.server.fastmcp import FastMCP
 
-from .compare import compare_files
+from .compare import compare_files, format_member_lines
 from .edit import Editor
 from .patterns import PATTERNS, apply_pattern, describe_patterns
 from .project import Project, VppError, is_open_in_vp, lock_path
@@ -161,10 +161,9 @@ def vpp_list_classes(path: str, with_members: bool = False) -> str:
                 if p.user_stereotypes(r):
                     item["stereotypes"] = p.user_stereotypes(r)
                 if with_members:
-                    m = p.member_lines(r)
-                    item["attributes"] = [a["text"] + (" {static}" if a["static"] else "") for a in m["attributes"]]
-                    item["operations"] = [o["text"] + (" {static}" if o["static"] else "") + (" {abstract}" if o["abstract"] else "")
-                                          for o in m["operations"]]
+                    m = format_member_lines(p, r)
+                    item["attributes"] = m["attributes"]
+                    item["operations"] = m["operations"]
                     if m["literals"]:
                         item["literals"] = m["literals"]
                 out.append(item)

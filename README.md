@@ -31,6 +31,7 @@ Example prompts for Claude:
 | `vpp_list_classes`, `vpp_get_class` | Classes with attributes and operations in UML notation, the relationships of a class, its position on the diagram. |
 | `vpp_list_relationships` | Generalizations, realizations, dependencies and associations with multiplicities and roles. |
 | `vpp_compare` | Compares the class models of two `.vpp` files: added, removed, renamed and changed classes (kind, stereotypes, attributes, operations, literals) and added/removed relationships. Ignores layout, diagrams and sequence diagrams. |
+| `vpp_compare_sequence_diagrams` | Compares the sequence diagrams of two `.vpp` files (all, or one via `diagram`): added, removed and renamed diagrams, changed participants, and a line diff of the flow (messages, fragments with guards, `ref`). Ignores layout, folders and the class model. |
 | `vpp_get_sequence_diagram` | Participants, messages numbered as in VP (1, 1.1, ...), loop/alt/opt fragments with guards. |
 | `vpp_export_plantuml` | A fragment of the class diagram as PlantUML. |
 | `vpp_edit_class_model` | A batch of changes to the class model and class diagram: new classes, interfaces, enumerations and abstract classes (with a shape on the diagram), attributes and operations (also `static`, `abstract`, `List<...>`), changing and removing members, enumeration literals, **stereotypes** (`set_stereotype`, e.g. «Singleton»), relationships of every kind, removing relationships, moving and fitting class boxes, **automatic class layout** (`auto_layout`: classes do not overlap, lines do not run through other classes or cross each other; only selected classes can be moved), **orthogonal line routing** (`auto_route`, called by default after `auto_layout`: polylines with bends, spread-out line ends, multiplicity and role labels next to the ends), **new class diagrams** (`add_class_diagram`, optionally in a Model folder via `folder`) and **placing existing classes with their relationships on a chosen diagram** (`add_to_diagram`). Unknown fields and operations fail with an error instead of being silently ignored. |
@@ -307,6 +308,7 @@ The test only reads your file. It checks the parser and the verifier, then creat
 | `vpp_mcp/layout.py` | Automatic class layout (simulated annealing) and orthogonal line routing (A*). |
 | `vpp_mcp/patterns.py` | Creational and structural patterns (Singleton, Builder, Factory Method, Abstract Factory, Prototype, Adapter, Facade, Decorator, Composite) built from `edit.py` operations. |
 | `vpp_mcp/sequence.py` | Sequence diagrams: generator, deletion, description. |
+| `vpp_mcp/compare.py`, `vpp_mcp/compare_seq.py` | Read-only comparison of two files: class models and sequence diagrams. |
 | `vpp_mcp/verify.py` | Structural verifier: references, ID uniqueness, model-view links, lists, canonical serialization. |
 | `vpp_mcp/render.py`, `vpp_mcp/render_seq.py` | PNG previews of class and sequence diagrams (Pillow). |
 | `vpp_mcp/server.py` | MCP server (FastMCP, stdio); the package also installs it as the `vpp-mcp` command. |

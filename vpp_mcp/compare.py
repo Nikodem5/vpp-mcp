@@ -7,7 +7,7 @@ from typing import Dict, List, Optional, Tuple
 from .project import Project, Row, ref_id
 
 
-class _ProjectView(Project):
+class ProjectView(Project):
     """A loaded project seen with renamed element IDs resolved to their new names."""
 
     def __init__(self, project: Project, renamed_ids: Dict[str, str]):
@@ -19,6 +19,24 @@ class _ProjectView(Project):
         if rid in self._renamed_ids:
             return self._renamed_ids[rid]
         return super().name_of(ref_text)
+
+
+_ProjectView = ProjectView
+
+
+def renamed_class_info(before: Project, after: Project) -> Tuple[Dict[str, str], Dict[str, Tuple[str, str]]]:
+    """Class IDs renamed under the same element ID, as (id -> new name, id -> (old name, new name))."""
+    before_by_id = {r.id: r for r in before.classifiers()}
+    after_by_id = {r.id: r for r in after.classifiers()}
+    renamed_ids: Dict[str, str] = {}
+    renamed_owners: Dict[str, Tuple[str, str]] = {}
+    for rid in sorted(set(before_by_id) & set(after_by_id)):
+        old_name = before_by_id[rid].name or ""
+        new_name = after_by_id[rid].name or ""
+        if old_name != new_name:
+            renamed_ids[rid] = new_name
+            renamed_owners[rid] = (old_name, new_name)
+    return renamed_ids, renamed_owners
 
 
 def compare_files(path_before: str, path_after: str) -> dict:
@@ -80,8 +98,8 @@ def _relationship_items(p: Project, renamed_ids: Optional[Dict[str, str]] = None
     return out
 
 
-def _diff_grouped(before: List[Tuple[object, object, str]],
-                  after: List[Tuple[object, object, str]]) -> Tuple[List[object], List[object]]:
+def diff_grouped(before: List[Tuple[object, object, str]],
+                 after: List[Tuple[object, object, str]]) -> Tuple[List[object], List[object]]:
     """Multiset difference by (canonical) group key.
 
     Added entries come from ``after``; removed entries come from ``before``. When several
@@ -118,6 +136,9 @@ def _diff_grouped(before: List[Tuple[object, object, str]],
                 matched.update(candidates[:need])
             removed.extend(payload for i, (payload, _) in enumerate(bs) if i not in matched)
     return added, removed
+
+
+_diff_grouped = diff_grouped
 
 
 def _compare(before: Project, after: Project) -> dict:

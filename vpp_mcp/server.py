@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional
 from mcp.server.fastmcp import FastMCP
 
 from .compare import compare_files, format_member_lines
+from .compare_seq import compare_sequence_files
 from .edit import Editor
 from .patterns import PATTERNS, apply_pattern, describe_patterns
 from .project import Project, VppError, is_open_in_vp, lock_path
@@ -225,6 +226,20 @@ def vpp_compare(path_before: str, path_after: str) -> str:
         before = _check_source(path_before)
         after = _check_source(path_after)
         return _json(compare_files(before, after))
+    except Exception as e:
+        return _err(e)
+
+
+@mcp.tool()
+def vpp_compare_sequence_diagrams(path_before: str, path_after: str, diagram: Optional[str] = None) -> str:
+    """Porównuje diagramy sekwencji dwóch plików .vpp (przed i po zmianach): dodane, usunięte i przemianowane diagramy,
+    zmienieni uczestnicy i przebieg (komunikaty, fragmenty z warunkami, refs) jako linie z "- " / "+ ".
+    diagram (nazwa, stara lub nowa) ogranicza wynik do jednego diagramu. Zwraca JSON; pomija układ, foldery i model klas.
+    Pliki tylko czyta."""
+    try:
+        before = _check_source(path_before)
+        after = _check_source(path_after)
+        return _json(compare_sequence_files(before, after, diagram))
     except Exception as e:
         return _err(e)
 

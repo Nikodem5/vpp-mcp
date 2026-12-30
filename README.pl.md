@@ -27,6 +27,7 @@ Przykładowe polecenia dla Claude'a:
 | `vpp_list_classes`, `vpp_get_class` | Klasy z atrybutami i metodami w notacji UML, relacje danej klasy, położenie na diagramie. |
 | `vpp_list_relationships` | Generalizacje, realizacje, zależności i asocjacje z licznościami i rolami. |
 | `vpp_compare` | Porównuje modele klas dwóch plików `.vpp`: dodane, usunięte, przemianowane i zmienione klasy (rodzaj, stereotypy, atrybuty, metody, wartości enumeracji) oraz dodane i usunięte relacje. Pomija układ, diagramy i diagramy sekwencji. |
+| `vpp_compare_sequence_diagrams` | Porównuje diagramy sekwencji dwóch plików `.vpp` (wszystkie albo jeden przez `diagram`): dodane, usunięte i przemianowane diagramy, zmienionych uczestników i różnice w przebiegu linia po linii (komunikaty, fragmenty z warunkami, `ref`). Pomija układ, foldery i model klas. |
 | `vpp_get_sequence_diagram` | Uczestnicy, komunikaty z numerami jak w VP (1, 1.1, …), fragmenty loop/alt/opt z warunkami. |
 | `vpp_export_plantuml` | Fragment diagramu klas jako PlantUML. |
 | `vpp_edit_class_model` | Partia zmian w diagramie klas: nowe klasy, interfejsy, enumeracje i klasy abstrakcyjne (z kształtem na diagramie), atrybuty i metody (także `static`, `abstract`, `List<...>`), zmiana i usuwanie składowych, wartości enumeracji, **stereotypy** (`set_stereotype`, np. «Singleton»), relacje każdego rodzaju, usuwanie relacji, przesuwanie, dopasowanie rozmiaru i **automatyczny układ klas** (`auto_layout`: klasy nie nakładają się, linie nie przechodzą przez inne klasy ani się nie krzyżują; można przesunąć tylko wskazane klasy) i **ortogonalne prowadzenie linii** (`auto_route`, domyślnie wywoływane po `auto_layout`: łamane ze zgięciami, rozsunięte wyloty, etykiety krotności i ról obok końców), **nowe diagramy klas** (`add_class_diagram`, opcjonalnie w folderze Model przez `folder`) i **dorysowanie istniejących klas z relacjami na wybranym diagramie** (`add_to_diagram`). Nieznane pola i operacje kończą się błędem, a nie są po cichu pomijane. |
@@ -303,6 +304,7 @@ Test tylko czyta twój plik. Sprawdza parser i weryfikator, a potem tworzy w kat
 | `vpp_mcp/layout.py` | Automatyczny układ klas (symulowane wyżarzanie) i ortogonalne prowadzenie linii (A*). |
 | `vpp_mcp/patterns.py` | Wzorce kreacyjne i strukturalne (Singleton, Budowniczy, Metoda wytwórcza, Fabryka abstrakcyjna, Prototyp, Adapter, Fasada, Dekorator, Kompozyt) zbudowane na operacjach z `edit.py`. |
 | `vpp_mcp/sequence.py` | Diagramy sekwencji: generator, usuwanie, opis. |
+| `vpp_mcp/compare.py`, `vpp_mcp/compare_seq.py` | Porównywanie dwóch plików bez zapisu: modele klas i diagramy sekwencji. |
 | `vpp_mcp/verify.py` | Weryfikator struktury: odwołania, unikalność ID, powiązania model–widok, listy, kanoniczny zapis. |
 | `vpp_mcp/render.py`, `vpp_mcp/render_seq.py` | Podglądy PNG diagramów klas i sekwencji (Pillow). |
 | `vpp_mcp/server.py` | Serwer MCP (FastMCP, stdio); pakiet instaluje go też jako polecenie `vpp-mcp`. |

@@ -7,14 +7,17 @@ in VP 2026 (see vpp-zasady/02_diagramy_sekwencji.md).
 from __future__ import annotations
 
 import re
-from typing import Dict, List
+from typing import Dict, List, Optional, Tuple
 
 from .notation import Obj, Lst, Raw, parse, dump, ref
 from .project import Project, VppError, _fold, ref_id, ref_in_frame
 
 OPERATOR = {'alt': 65, 'loop': 71, 'opt': 73}
 OP_TAB_W = {'alt': 23, 'loop': 30, 'opt': 25}
-OPERATOR_NAME = {v: k for k, v in OPERATOR.items()}
+OPERATOR_NAME = {
+    65: 'alt', 66: 'assert', 67: 'break', 68: 'consider', 69: 'critical', 70: 'ignore',
+    71: 'loop', 72: 'neg', 73: 'opt', 74: 'par', 75: 'seq', 76: 'strict',
+}
 
 # set by build_sequence_diagrams() for the duration of one build
 _ED = None
@@ -41,8 +44,35 @@ def message_kind(o: Obj) -> str:
             return 'return'
         if at.type == 'ActionTypeCall':
             return 'call'
+        if at.type == 'ActionTypeDestroy':
+            return 'destroy'
     # ActionTypeSend and legacy plain named messages (our 'sig') have no Call/Return action type.
     return 'signal'
+
+
+def op_signature(p: Project, op: Raw,
+                 renamed_owners: Optional[Dict[str, Tuple[str, str]]] = None) -> Optional[str]:
+    """'<Class$opId>' -> 'name(p : T, ...) : Ret' (constructors/untyped operations without a return type), as VP prints it."""
+    try:
+        cls_id, oid = op.text.strip('<>"').split("$", 1)
+    except ValueError:
+        return None
+    cls = p.me.get(ref_id(cls_id))
+    if not cls:
+        return None
+    for o in cls.obj.children():
+        if o.id == oid and o.type == "Operation":
+            ps = ", ".join(f"{x.name} : {p.type_text(x)}" for x in o.children() if x.type == "Parameter")
+            has_ret = o.has("returnType") or o.has("returnType_string")
+            ret = p.type_text(o, "returnType") if has_ret else ""
+            suffix = f" : {ret}" if ret and ret != "void" else ""
+            name = o.name
+            if renamed_owners and cls.id in renamed_owners:
+                old_cls, new_cls = renamed_owners[cls.id]
+                if not has_ret and o.name == old_cls:
+                    name = new_cls
+            return f"{name}({ps}){suffix}"
+    return None
 
 
 def new_id():
@@ -917,7 +947,7 @@ def _frames_by_name(p: Project) -> Dict[str, str]:
     return out
 
 
-def _root_frame_id(d) -> str:
+def root_frame_id(d) -> str:
     f = d.obj.get('_rootFrame')
     if not isinstance(f, Raw):
         raise VppError(f'Diagram {d.name} nie ma _rootFrame.')
@@ -925,6 +955,9 @@ def _root_frame_id(d) -> str:
     if not fid:
         raise VppError(f'Diagram {d.name} ma pusty _rootFrame.')
     return fid
+
+
+_root_frame_id = root_frame_id
 
 
 def _message_container(ed) -> str:
@@ -1170,12 +1203,16 @@ def _natkey(s):
     return [int(x) if x.isdigit() else x for x in _re.split(r'(\d+)', s or '')]
 
 
-def _under(p: Project, i: str, frame: str) -> bool:
+def under(p: Project, elem_id: str, frame_id: str) -> bool:
     seen = set()
+    i = elem_id
     while i and i not in seen:
         seen.add(i)
-        if i == frame:
+        if i == frame_id:
             return True
         r = p.me.get(i)
         i = r.parent if r else None
     return False
+
+
+_under = under

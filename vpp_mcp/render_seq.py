@@ -19,7 +19,7 @@ from typing import Dict, Optional, Tuple
 from .notation import Obj, Raw
 from .project import Project, VppError, Row, ref_id
 from .render import BLACK, _font
-from .sequence import OPERATOR_NAME, message_kind
+from .sequence import OPERATOR_NAME, message_kind, op_signature as _op_signature
 
 _HEAD_H = 34           # height of a lifeline head box (a create message arrives at its middle: 17 px)
 _ACTOR_LINE_Y = 54     # an actor's dashed line starts this far below its top
@@ -80,25 +80,6 @@ def _unit(a, b):
 
 
 # ------------------------------------------------------------------ model lookups
-def _op_signature(p: Project, op: Raw) -> Optional[str]:
-    """'<Class$opId>' -> 'name(p : T, ...) : Ret' (constructors/untyped operations without a return type), as VP prints it."""
-    try:
-        cls_id, oid = op.text.strip('<>"').split("$", 1)
-    except ValueError:
-        return None
-    cls = p.me.get(ref_id(cls_id))
-    if not cls:
-        return None
-    for o in cls.obj.children():
-        if o.id == oid and o.type == "Operation":
-            ps = ", ".join(f"{x.name} : {p.type_text(x)}" for x in o.children() if x.type == "Parameter")
-            has_ret = o.has("returnType") or o.has("returnType_string")
-            ret = p.type_text(o, "returnType") if has_ret else ""
-            suffix = f" : {ret}" if ret and ret != "void" else ""
-            return f"{o.name}({ps}){suffix}"
-    return None
-
-
 def _message_info(p: Project, me: Row) -> Tuple[str, str]:
     """(kind, label) of a message model element. kind: call | return | create | self | signal."""
     o = me.obj
